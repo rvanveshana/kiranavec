@@ -1,15 +1,78 @@
-# KiranaVec
+# KiranaVec — Pure-Kirana AOT Vector Similarity Search, pHash Index & Burst Clustering
 
-100% pure-KiranaLang AOT vector similarity search (`cosine`, `L2`), 64-bit perceptual hash (`pHash`/`dHash`) Hamming indexing, and temporal-semantic average-linkage agglomerative graph clustering over zero-copy `kirana.buffers`.
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Zero Native DLLs](https://img.shields.io/badge/Dependencies-Zero%20C%2FDLL-10b981.svg)](docs/architecture.md)
+[![Runtime: KiranaLang VM + AOT](https://img.shields.io/badge/KiranaLang-VM%20%2B%20Native%20AOT-0ea5e9.svg)](https://rvanveshana.github.io/kiranalang/)
 
-## Features
+**KiranaVec** is a **100% pure-KiranaLang** vector similarity search, 64-bit perceptual hash (`pHash`/`dHash`) Hamming index, and temporal-semantic agglomerative clustering library compiled directly to native machine code via `kirana build` — with **zero external DLLs, zero C++ build chains, and zero runtime bloat**.
 
-- **Zero C Dependencies**: Pure `.krn` compiled directly to native machine code via `kirana build`.
-- **`VectorIndex`**: L2-normalized top-K cosine similarity search over `f32` embeddings.
-- **`PhashIndex`**: 64-bit Hamming distance & 4-band multi-index near-duplicate grouping.
-- **`cluster_temporal_graph`**: Average-linkage agglomerative clustering fusing cosine similarity, sub-second EXIF capture time windows, and camera affinity (eliminating greedy first-anchor chaining defects).
+---
 
-## Test
+## Why KiranaVec?
+
+| Capability | KiranaVec | FAISS | HNSWlib | NumPy Brute-Force |
+| :--- | :---: | :---: | :---: | :---: |
+| **External C++ / BLAS / DLL dependencies** | **0 (Pure Kirana AOT)** | Heavy C++ + MKL/OpenMP | C++11 wheel | NumPy + OpenBLAS |
+| **Vector cosine & L2 top-K search** | **Built-in (`VectorIndex`)** | Yes | Yes | Manual |
+| **64-bit `pHash` Hamming + 4-band multi-index** | **Built-in (`PhashIndex`)** | No | No | Manual |
+| **Temporal-semantic average-linkage burst clustering** | **Built-in (`cluster_temporal_graph`)** | No | No | Manual |
+| **Compiles into single Native AOT `.exe`** | **Yes (zero extra files)** | No | No | No |
+
+---
+
+## Architecture Overview
+
+```mermaid
+flowchart LR
+    Emb["f32 Embeddings (kirana.buffers)"] --> VI["VectorIndex (L2-Normalized Cosine / L2)"]
+    Hashes["64-bit Hex pHash / dHash"] --> PI["PhashIndex (4-Band Multi-Index Hamming)"]
+    Meta["EXIF Timestamps + Camera IDs + Embeddings"] --> CL["cluster_temporal_graph (Average-Linkage Agglomerative)"]
+    VI --> TopK["Top-K Semantic Matches"]
+    PI --> Dup["Near-Duplicate Groups"]
+    CL --> Bursts["Accurate Non-Chaining Burst Clusters"]
+```
+
+---
+
+## Quick Start
+
+```kirana
+from kiranavec import VectorIndex, PhashIndex, cluster_temporal_graph
+from kirana.buffers import alloc
+
+# 1. Semantic Top-K Vector Search
+idx = VectorIndex(4)
+v1 = alloc("f32", 4)
+v1[0] = 1.0
+v1[1] = 0.0
+idx.add("photo_1", v1)
+hits = idx.search(v1, 5)
+
+# 2. 64-bit Perceptual Hash Near-Duplicate Lookup
+ph = PhashIndex()
+ph.add("photo_1", "a1b2c3d4e5f60708")
+dups = ph.query_within("a1b2c3d4e5f60709", 4)
+
+# 3. Temporal-Semantic Burst Clustering
+clusters = cluster_temporal_graph([
+    {"id": "p1", "vec": v1, "ts_ms": 1000, "camera": "R5"},
+    {"id": "p2", "vec": v1, "ts_ms": 1400, "camera": "R5"}
+], 0.85, 8000)
+```
+
+---
+
+## Documentation
+
+| Guide | Description |
+| :--- | :--- |
+| [Architecture & Algorithms](docs/architecture.md) | L2-normalized vector search, 4-band Hamming pigeonhole indexing, average-linkage burst clustering |
+| [Complete API Reference](docs/api-reference.md) | `VectorIndex`, `PhashIndex`, `cosine_sim`, `l2_distance`, `hamming_hex`, `cluster_temporal_graph` |
+| [Use Cases & Advantages](docs/use-cases-and-advantages.md) | Local RAG, burst photo grouping, near-duplicate detection, zero-DLL AOT distribution |
+
+---
+
+## Test (VM & Native AOT)
 
 ```powershell
 $env:KIRANA_LIB_DIRS = "bindings/kirana"
@@ -17,3 +80,9 @@ kirana run tests/kiranavec_test.krn
 kirana build tests/kiranavec_test.krn -o zig-out/kiranavec_test.exe
 .\zig-out\kiranavec_test.exe
 ```
+
+---
+
+## Part of the KiranaLang Official Ecosystem
+
+- [KiranaLang](https://github.com/rvanveshana/kiranalang) · [KiranaUI](https://github.com/rvanveshana/kiranaui) · [KiranaDB](https://github.com/rvanveshana/kiranadb) · [KiranaIMG](https://github.com/rvanveshana/kiranaimg) · [KiranaONNX](https://github.com/rvanveshana/kiranaonnx) · [kproc](https://github.com/rvanveshana/kproc)
