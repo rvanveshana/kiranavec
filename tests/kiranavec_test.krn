@@ -1,0 +1,56 @@
+# kirana: language=en
+# tests/kiranavec_test.krn — Pure Kirana VM + AOT verification for VectorIndex, PhashIndex & Agglomerative Clustering.
+
+from kirana.buffers import alloc, set as buf_set
+from kiranavec import (
+    cosine_sim, create_vector_index, hamming_distance,
+    create_phash_index, cluster_temporal_graph
+)
+
+def check(cond, msg: str):
+    if not cond:
+        raise "kiranavec_test FAILED: " + msg
+
+def make_vec4(a: float, b: float, c: float, d: float):
+    v = alloc("f32", 4)
+    buf_set(v, 0, a)
+    buf_set(v, 1, b)
+    buf_set(v, 2, c)
+    buf_set(v, 3, d)
+    return v
+
+v1 = make_vec4(1.0, 0.1, 0.0, 0.0)
+v2 = make_vec4(0.98, 0.2, 0.0, 0.0)
+v3 = make_vec4(0.0, 0.0, 1.0, 0.1)
+
+check(cosine_sim(v1, v2) > 0.98, "cosine similar")
+check(cosine_sim(v1, v3) < 0.05, "cosine orthogonal")
+
+idx = create_vector_index(4)
+idx.add("bride_1", v1)
+idx.add("bride_2", v2)
+idx.add("cake_1", v3)
+
+hits = idx.search(make_vec4(1.0, 0.0, 0.0, 0.0), 2, 0.5)
+check(hits.length() == 2 and hits[0]["id"] == "bride_1", "top-K search")
+
+# pHash Hamming distance & duplicate grouping
+check(hamming_distance(255, 255) == 0, "hamming zero")
+check(hamming_distance(255, 252) == 2, "hamming 2")
+pi = create_phash_index()
+pi.add("p1", 1048575)
+pi.add("p2", 1048574)
+pi.add("p3", 999999999)
+groups = pi.find_duplicate_groups(4)
+check(groups.length() == 1 and groups[0].length() == 2, "phash groups")
+
+# Temporal-semantic agglomerative clustering
+clusters = cluster_temporal_graph([
+    {"id": "b1", "ts_ms": 1000, "camera": "R5", "vec": v1},
+    {"id": "b2", "ts_ms": 1200, "camera": "R5", "vec": v2},
+    {"id": "c1", "ts_ms": 1300, "camera": "R5", "vec": v3},
+    {"id": "b3_later", "ts_ms": 90000, "camera": "R5", "vec": v1}
+], 0.85, 10000.0)
+check(clusters.length() == 3, "expected 3 clusters, got " + str(clusters.length()))
+
+print("kiranavec_test: PASS")

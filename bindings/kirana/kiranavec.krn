@@ -1,0 +1,33 @@
+# kirana: language=en
+# kiranavec.krn — Pure KiranaLang AOT vector similarity search, pHash indexing & graph clustering.
+
+from kiranavec.vectors import l2_norm as _l2_norm, normalize_f32 as _normalize_f32, cosine_sim as _cosine_sim, l2_distance as _l2_distance, VectorIndex
+from kiranavec.phash import hamming_distance as _hamming_distance, hamming_hex as _hamming_hex, PhashIndex
+from kiranavec.clustering import cluster_temporal_graph as _cluster_temporal_graph
+
+def l2_norm(vec) -> float:
+    return _l2_norm(vec)
+
+def normalize_f32(vec):
+    return _normalize_f32(vec)
+
+def cosine_sim(a, b) -> float:
+    return _cosine_sim(a, b)
+
+def l2_distance(a, b) -> float:
+    return _l2_distance(a, b)
+
+def create_vector_index(dim: int) -> VectorIndex:
+    return VectorIndex(dim)
+
+def hamming_distance(a: int, b: int) -> int:
+    return _hamming_distance(a, b)
+
+def hamming_hex(a: str, b: str) -> int:
+    return _hamming_hex(a, b)
+
+def create_phash_index() -> PhashIndex:
+    return PhashIndex()
+
+def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
+    return _cluster_temporal_graph(items, sim_threshold, time_window_ms)

@@ -1,0 +1,101 @@
+# kirana: language=en
+# kiranavec/clustering.krn — Temporal-Semantic Average-Linkage Agglomerative Graph Clustering.
+# Eliminates greedy first-anchor chaining defects by merging bursts using full average-linkage
+# cosine similarity + sub-second capture time affinity + camera/focal compatibility.
+
+from kirana.buffers import dot
+from kiranavec.vectors import normalize_f32
+
+def _abs_f(x: float) -> float:
+    return -x if x < 0.0 else x
+
+def _pair_affinity(a: dict, b: dict, vec_a, vec_b, time_window_ms: float) -> float:
+    dt = _abs_f(float(a["ts_ms"]) - float(b["ts_ms"]))
+    if time_window_ms > 0.0 and dt > time_window_ms:
+        return -1.0
+    sim = dot(vec_a, vec_b)
+    if a.contains("camera") and b.contains("camera") and a["camera"] != "" and b["camera"] != "":
+        if a["camera"] != b["camera"]:
+            sim = sim - 0.08
+    if time_window_ms > 0.0:
+        time_bonus = (1.0 - (dt / time_window_ms)) * 0.05
+        sim = sim + time_bonus
+    return sim
+
+def _cluster_avg_sim(c1: list, c2: list, sim_mat: list, n: int) -> float:
+    total = 0.0
+    pairs = 0
+    for i in c1:
+        for j in c2:
+            s = sim_mat[i * n + j]
+            if s < -0.5:
+                return -1.0
+            total = total + s
+            pairs = pairs + 1
+    if pairs == 0:
+        return -1.0
+    return total / float(pairs)
+
+def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
+    n = items.length()
+    if n == 0:
+        return []
+    vecs = []
+    for it in items:
+        vecs.append(normalize_f32(it["vec"]))
+
+    # Precompute pairwise affinity matrix
+    sim_mat = []
+    i = 0
+    while i < n:
+        j = 0
+        while j < n:
+            if i == j:
+                sim_mat.append(1.0)
+            else:
+                sim_mat.append(_pair_affinity(items[i], items[j], vecs[i], vecs[j], time_window_ms))
+            j = j + 1
+        i = i + 1
+
+    # Start with singleton clusters, iteratively merge highest average-linkage pair >= sim_threshold
+    clusters = []
+    i = 0
+    while i < n:
+        clusters.append([i])
+        i = i + 1
+
+    while clusters.length() > 1:
+        best_a = -1
+        best_b = -1
+        best_sim = sim_threshold
+        a = 0
+        while a < clusters.length():
+            b = a + 1
+            while b < clusters.length():
+                s = _cluster_avg_sim(clusters[a], clusters[b], sim_mat, n)
+                if s >= best_sim:
+                    best_sim = s
+                    best_a = a
+                    best_b = b
+                b = b + 1
+            a = a + 1
+        if best_a < 0:
+            break
+        for idx in clusters[best_b]:
+            clusters[best_a].append(idx)
+        next_clusters = []
+        k = 0
+        while k < clusters.length():
+            if k != best_b:
+                next_clusters.append(clusters[k])
+            k = k + 1
+        clusters = next_clusters
+
+    # Emit cluster ID lists
+    out = []
+    for cl in clusters:
+        ids = []
+        for idx in cl:
+            ids.append(items[idx]["id"])
+        out.append(ids)
+    return out

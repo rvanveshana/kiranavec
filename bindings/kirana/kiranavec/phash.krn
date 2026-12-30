@@ -1,0 +1,122 @@
+# kirana: language=en
+# kiranavec/phash.krn — 64-bit Perceptual Hash Hamming distance & multi-band near-duplicate index.
+
+def _hex_val(ch: str) -> int:
+    lut = "0123456789abcdef"
+    idx = lut.find(ch.lower())
+    return idx if idx >= 0 else 0
+
+def _pop4(n: int) -> int:
+    c = 0
+    v = n
+    i = 0
+    while i < 4:
+        if (v % 2) != 0:
+            c = c + 1
+        v = v // 2
+        i = i + 1
+    return c
+
+def hamming_hex(a: str, b: str) -> int:
+    n = a.length() if a.length() < b.length() else b.length()
+    dist = 0
+    i = 0
+    while i < n:
+        va = _hex_val(a[i:i + 1])
+        vb = _hex_val(b[i:i + 1])
+        dist = dist + _pop4(int(va) ^ int(vb))
+        i = i + 1
+    return dist
+
+def hamming_distance(a: int, b: int) -> int:
+    va = int(a)
+    vb = int(b)
+    count = 0
+    i = 0
+    while i < 48:
+        if (va % 2) != (vb % 2):
+            count = count + 1
+        va = va // 2
+        vb = vb // 2
+        i = i + 1
+    return count
+
+def _band_key(h: int, band: int) -> int:
+    v = int(h)
+    i = 0
+    while i < band:
+        v = v // 65536
+        i = i + 1
+    return v % 65536
+
+class PhashIndex:
+    def __init__():
+        self.ids = []
+        self.hashes = []
+        self.bands = [{}, {}, {}, {}]
+
+    def add(item_id: str, h: int):
+        idx = self.ids.length()
+        self.ids.append(item_id)
+        self.hashes.append(h)
+        b = 0
+        while b < 4:
+            bk = str(_band_key(h, b))
+            if not self.bands[b].contains(bk):
+                self.bands[b][bk] = []
+            self.bands[b][bk].append(idx)
+            b = b + 1
+        return self
+
+    def query(h: int, max_dist: int = 8) -> list:
+        seen = {}
+        out = []
+        if max_dist <= 3:
+            # Pigeonhole principle: >= 1 of 4 16-bit bands must match identically!
+            b = 0
+            while b < 4:
+                bk = str(_band_key(h, b))
+                if self.bands[b].contains(bk):
+                    for idx in self.bands[b][bk]:
+                        k = str(idx)
+                        if not seen.contains(k):
+                            seen[k] = true
+                            d = hamming_distance(h, self.hashes[idx])
+                            if d <= max_dist:
+                                out.append({"id": self.ids[idx], "distance": d})
+                b = b + 1
+            return out
+        i = 0
+        n = self.ids.length()
+        while i < n:
+            d = hamming_distance(h, self.hashes[i])
+            if d <= max_dist:
+                out.append({"id": self.ids[i], "distance": d})
+            i = i + 1
+        return out
+
+    def find_duplicate_groups(max_dist: int = 6) -> list:
+        n = self.ids.length()
+        visited = []
+        i = 0
+        while i < n:
+            visited.append(false)
+            i = i + 1
+        groups = []
+        i = 0
+        while i < n:
+            if visited[i]:
+                i = i + 1
+                continue
+            visited[i] = true
+            grp = [self.ids[i]]
+            j = i + 1
+            while j < n:
+                if not visited[j] and hamming_distance(self.hashes[i], self.hashes[j]) <= max_dist:
+                    visited[j] = true
+                    grp.append(self.ids[j])
+                j = j + 1
+            if grp.length() > 1:
+                groups.append(grp)
+            i = i + 1
+        return groups
