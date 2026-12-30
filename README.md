@@ -72,13 +72,12 @@ clusters = cluster_temporal_graph([
 
 ---
 
-## Test (VM & Native AOT)
+## Test (VM & Native AOT — Zero Env Vars via `kirana.json`)
 
 ```powershell
-$env:KIRANA_LIB_DIRS = "bindings/kirana"
 kirana run tests/kiranavec_test.krn
-kirana build tests/kiranavec_test.krn -o zig-out/kiranavec_test.exe
-.\zig-out\kiranavec_test.exe
+kirana build
+.\dist\kiranavec_test.exe
 ```
 
 ---

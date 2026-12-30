@@ -1,4 +1,5 @@
-zig-out/
+# Kirana build & cache directories
+dist/
+.kirana/
 *.exe
-*.pdb
-.idea/
+*.log

@@ -1,0 +1,16 @@
+{
+  "name": "kiranavec",
+  "version": "0.1.0",
+  "entry": "tests/kiranavec_test.krn",
+  "language": "en",
+  "paths": {
+    "src": "src",
+    "deps": ".kirana/deps",
+    "devDeps": ".kirana/dev_deps",
+    "tests": "tests",
+    "out": "dist"
+  },
+  "build": {
+    "binName": "kiranavec_test"
+  }
+}
