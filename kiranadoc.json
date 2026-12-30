@@ -1,0 +1,14 @@
+﻿{
+  "name": "KiranaVec",
+  "version": "v0.1.0",
+  "versions": ["v0.1.0", "latest"],
+  "description": "SIMD Cosine Similarity & O(N*W) Temporal Graph Clustering for KiranaLang.",
+  "repoUrl": "https://github.com/rvanveshana/kiranavec",
+  "baseUrl": "https://rvanveshana.github.io/kiranavec",
+  "docsDir": "docs",
+  "sources": ["src"],
+  "outDir": "site",
+  "accent": "#ec4899",
+  "customCssPath": "",
+  "customFooterHtml": "KiranaVec · Built with KiranaDoc"
+}

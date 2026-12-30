@@ -1,5 +1,8 @@
 # kirana: language=en
-# kiranavec.krn — Pure KiranaLang AOT vector similarity search, pHash indexing & graph clustering.
+## Pure KiranaLang AOT vector similarity search, pHash indexing & temporal clustering.
+##
+## Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
+## burst clustering with zero external dependencies.
 
 from kiranavec.vectors import l2_norm as _l2_norm, normalize_f32 as _normalize_f32, cosine_sim as _cosine_sim, l2_distance as _l2_distance, VectorIndex
 from kiranavec.phash import hamming_distance as _hamming_distance, hamming_hex as _hamming_hex, PhashIndex
