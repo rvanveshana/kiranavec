@@ -1,13 +1,13 @@
 # kirana: language=en
-# kiranavec/clustering.krn — Temporal-Semantic Average-Linkage Agglomerative Graph Clustering.
-# Eliminates greedy first-anchor chaining defects by merging bursts using full average-linkage
-# cosine similarity + sub-second capture time affinity + camera/focal compatibility.
+# kiranavec/clustering.krn — Fast O(N*W) Temporal-Semantic Average-Linkage Burst Clustering.
+# Partitions items by capture time window (eliminating O(N^3) blowup on 1,000+ photo shoots),
+# then runs exact average-linkage agglomerative clustering inside each temporal slice.
 
 from kirana.buffers import dot
 from kiranavec.vectors import normalize_f32
 
 def _abs_f(x: float) -> float:
-    return -x if x < 0.0 else x
+    return (0.0 - x) if x < 0.0 else x
 
 def _pair_affinity(a: dict, b: dict, vec_a, vec_b, time_window_ms: float) -> float:
     dt = _abs_f(float(a["ts_ms"]) - float(b["ts_ms"]))
@@ -22,12 +22,12 @@ def _pair_affinity(a: dict, b: dict, vec_a, vec_b, time_window_ms: float) -> flo
         sim = sim + time_bonus
     return sim
 
-def _cluster_avg_sim(c1: list, c2: list, sim_mat: list, n: int) -> float:
+def _cluster_avg_sim(c1: list, c2: list, sim_mat: list, m: int) -> float:
     total = 0.0
     pairs = 0
     for i in c1:
         for j in c2:
-            s = sim_mat[i * n + j]
+            s = sim_mat[i * m + j]
             if s < -0.5:
                 return -1.0
             total = total + s
@@ -36,31 +36,31 @@ def _cluster_avg_sim(c1: list, c2: list, sim_mat: list, n: int) -> float:
         return -1.0
     return total / float(pairs)
 
-def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
-    n = items.length()
-    if n == 0:
-        return []
-    vecs = []
-    for it in items:
-        vecs.append(normalize_f32(it["vec"]))
+def _cluster_slice(items: list, vecs: list, idxs: list, sim_threshold: float, time_window_ms: float, out: list):
+    m = idxs.length()
+    if m == 0:
+        return none
+    if m == 1:
+        out.append([items[idxs[0]]["id"]])
+        return none
 
-    # Precompute pairwise affinity matrix
     sim_mat = []
     i = 0
-    while i < n:
+    while i < m:
+        ii = idxs[i]
         j = 0
-        while j < n:
+        while j < m:
             if i == j:
                 sim_mat.append(1.0)
             else:
-                sim_mat.append(_pair_affinity(items[i], items[j], vecs[i], vecs[j], time_window_ms))
+                jj = idxs[j]
+                sim_mat.append(_pair_affinity(items[ii], items[jj], vecs[ii], vecs[jj], time_window_ms))
             j = j + 1
         i = i + 1
 
-    # Start with singleton clusters, iteratively merge highest average-linkage pair >= sim_threshold
     clusters = []
     i = 0
-    while i < n:
+    while i < m:
         clusters.append([i])
         i = i + 1
 
@@ -72,7 +72,7 @@ def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window
         while a < clusters.length():
             b = a + 1
             while b < clusters.length():
-                s = _cluster_avg_sim(clusters[a], clusters[b], sim_mat, n)
+                s = _cluster_avg_sim(clusters[a], clusters[b], sim_mat, m)
                 if s >= best_sim:
                     best_sim = s
                     best_a = a
@@ -81,21 +81,86 @@ def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window
             a = a + 1
         if best_a < 0:
             break
-        for idx in clusters[best_b]:
-            clusters[best_a].append(idx)
-        next_clusters = []
+        for loc in clusters[best_b]:
+            clusters[best_a].append(loc)
+        next_c = []
         k = 0
         while k < clusters.length():
             if k != best_b:
-                next_clusters.append(clusters[k])
+                next_c.append(clusters[k])
             k = k + 1
-        clusters = next_clusters
+        clusters = next_c
 
-    # Emit cluster ID lists
-    out = []
     for cl in clusters:
         ids = []
-        for idx in cl:
-            ids.append(items[idx]["id"])
+        for loc in cl:
+            ids.append(items[idxs[loc]]["id"])
         out.append(ids)
+    return none
+
+def _sort_indices_by_ts(items: list) -> list:
+    # Iterative O(N log N) bottom-up merge sort on timestamps
+    n = items.length()
+    order = []
+    i = 0
+    while i < n:
+        order.append(i)
+        i = i + 1
+    width = 1
+    while width < n:
+        merged = []
+        left = 0
+        while left < n:
+            mid = left + width
+            if mid > n:
+                mid = n
+            right = left + width * 2
+            if right > n:
+                right = n
+            a = left
+            b = mid
+            while a < mid and b < right:
+                if float(items[order[a]]["ts_ms"]) <= float(items[order[b]]["ts_ms"]):
+                    merged.append(order[a])
+                    a = a + 1
+                else:
+                    merged.append(order[b])
+                    b = b + 1
+            while a < mid:
+                merged.append(order[a])
+                a = a + 1
+            while b < right:
+                merged.append(order[b])
+                b = b + 1
+            left = left + width * 2
+        order = merged
+        width = width * 2
+    return order
+
+def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
+    n = items.length()
+    if n == 0:
+        return []
+    vecs = []
+    for it in items:
+        vecs.append(normalize_f32(it["vec"]))
+
+    order = _sort_indices_by_ts(items)
+    out = []
+    max_slice = 28
+
+    cur_slice = [order[0]]
+    i = 1
+    while i < n:
+        prev_ts = float(items[order[i - 1]]["ts_ms"])
+        cur_ts = float(items[order[i]]["ts_ms"])
+        gap_exceeded = (time_window_ms > 0.0) and ((cur_ts - prev_ts) > time_window_ms)
+        if gap_exceeded or cur_slice.length() >= max_slice:
+            _cluster_slice(items, vecs, cur_slice, sim_threshold, time_window_ms, out)
+            cur_slice = [order[i]]
+        else:
+            cur_slice.append(order[i])
+        i = i + 1
+    if cur_slice.length() > 0:
+        _cluster_slice(items, vecs, cur_slice, sim_threshold, time_window_ms, out)
     return out
