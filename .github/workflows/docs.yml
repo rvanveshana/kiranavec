@@ -1,4 +1,4 @@
-﻿name: Build & Deploy Versioned Docs (GitHub Pages)
+name: Build & Deploy Versioned Docs (GitHub Pages)
 
 on:
   push:
@@ -7,41 +7,54 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install KiranaLang & KiranaDoc
-        run: |
-          git clone --depth 1 https://github.com/rvanveshana/kiranalang.git /tmp/kiranalang
-          git clone --depth 1 https://github.com/rvanveshana/kiranadoc.git /tmp/kiranadoc
-          curl -fsSL https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz -o /tmp/zig.tar.xz || true
-      - name: Build Versioned Static Site
-        run: |
-          VER="${GITHUB_REF_NAME}"
-          if [ "$VER" = "main" ]; then VER="latest"; fi
-          if command -v kiranadoc >/dev/null 2>&1; then
-            kiranadoc --config kiranadoc.json --version "$VER" --out site
-          else
-            mkdir -p site/latest
-            cp -r docs/* site/latest/ 2>/dev/null || true
-            cp README.md site/latest/index.md 2>/dev/null || true
-          fi
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
         with:
-          path: site
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          fetch-depth: 0
+      - name: Preserve existing gh-pages archived versions
+        run: |
+          mkdir -p site
+          if git ls-remote --exit-code --heads origin gh-pages >/dev/null 2>&1; then
+            git fetch --depth 1 origin gh-pages
+            git archive origin/gh-pages | tar -x -C site
+          fi
+      - name: Install KiranaDoc binary (prebuilt or build from source)
+        run: |
+          set -euo pipefail
+          if curl -fsSL "https://github.com/rvanveshana/kiranadoc/releases/latest/download/kiranadoc-linux-x86_64.tar.gz" -o /tmp/kiranadoc.tar.gz; then
+            tar -xzf /tmp/kiranadoc.tar.gz -C /tmp
+            chmod +x /tmp/kiranadoc
+          else
+            curl -fsSL "https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz" -o /tmp/zig.tar.xz
+            tar -xf /tmp/zig.tar.xz -C /tmp
+            export PATH="/tmp/zig-x86_64-linux-0.17.1:$PATH"
+            git clone --depth 1 https://github.com/rvanveshana/kiranalang.git /tmp/kiranalang
+            (cd /tmp/kiranalang && zig build -Doptimize=ReleaseSafe && cp -r lib zig-out/lib)
+            git clone --depth 1 https://github.com/rvanveshana/kiranadoc.git /tmp/kiranadoc-src
+            (cd /tmp/kiranadoc-src && /tmp/kiranalang/zig-out/bin/kirana build src/main.krn -o /tmp/kiranadoc)
+            chmod +x /tmp/kiranadoc
+          fi
+      - name: Build Versioned Static Site (Latest indexed, vX.Y noindex)
+        run: |
+          set -euo pipefail
+          VER="${GITHUB_REF_NAME}"
+          if [ "$VER" = "main" ] || [ "$VER" = "master" ]; then
+            VER="latest"
+          fi
+          /tmp/kiranadoc --config kiranadoc.json --version "$VER" --out site
+      - name: Publish to gh-pages branch
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./site
+          publish_branch: gh-pages
+          force_orphan: false

@@ -1,14 +1,19 @@
-﻿{
-  "name": "KiranaVec",
-  "version": "v0.1.0",
-  "versions": ["v0.1.0", "latest"],
-  "description": "SIMD Cosine Similarity & O(N*W) Temporal Graph Clustering for KiranaLang.",
-  "repoUrl": "https://github.com/rvanveshana/kiranavec",
-  "baseUrl": "https://rvanveshana.github.io/kiranavec",
-  "docsDir": "docs",
-  "sources": ["src"],
-  "outDir": "site",
-  "accent": "#ec4899",
-  "customCssPath": "",
-  "customFooterHtml": "KiranaVec · Built with KiranaDoc"
+{
+    "name":  "KiranaVec",
+    "version":  "v0.1",
+    "versions":  [
+                     "latest",
+                     "v0.1"
+                 ],
+    "versionGranularity":  "minor",
+    "description":  "Pure-Kirana AOT vector similarity search, pHash indexing \u0026 burst clustering.",
+    "repoUrl":  "https://github.com/rvanveshana/kiranavec",
+    "baseUrl":  "https://rvanveshana.github.io/kiranavec",
+    "docsDir":  "docs",
+    "sources":  [
+                    "src"
+                ],
+    "outDir":  "site",
+    "accent":  "#10b981",
+    "customFooterHtml":  "Built with KiranaDoc \u0026middot; Author: Ravikirana Byadarahalli \u0026middot; Sponsored by \u003ca href=\"https://rvanveshana.com\" target=\"_blank\" rel=\"noopener\"\u003eRV Anveshana\u003c/a\u003e"
 }
