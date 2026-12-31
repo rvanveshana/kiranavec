@@ -18,13 +18,68 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Package Pure KiranaLang Library
         run: |
           mkdir -p dist
           tar -czf "dist/kiranavec-kirana-pkg.tar.gz" src kirana.json README.md docs
           (cd dist && sha256sum * > SHA256SUMS.txt)
+      - name: Generate Dynamic Release Notes
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          DISPLAY_NAME: KiranaVec
+          TAGLINE: Pure-Kirana vector similarity search, banded perceptual-hash index, and temporal burst clustering.
+          DOCS_URL: https://rvanveshana.github.io/kiranavec/latest/
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          PREV_TAG=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            RANGE="${PREV_TAG}..${TAG}"
+            COMPARE_URL="https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+          else
+            RANGE="${TAG}"
+            COMPARE_URL="https://github.com/${GITHUB_REPOSITORY}/commits/${TAG}"
+          fi
+          {
+            echo "## ${DISPLAY_NAME} ${TAG}"
+            echo ""
+            echo "${TAGLINE}"
+            echo ""
+            emit_group() {
+              local title="$1"
+              local regex="$2"
+              local items
+              items=$(git log "$RANGE" --no-merges --pretty=format:"- %s (\`%h\`)" | grep -E "$regex" || true)
+              if [ -n "$items" ]; then
+                echo "### ${title}"
+                echo "$items"
+                echo ""
+              fi
+            }
+            emit_group "Features" "^- feat(\([^)]+\))?:"
+            emit_group "Bug Fixes" "^- fix(\([^)]+\))?:"
+            emit_group "Performance & Refactoring" "^- (perf|refactor)(\([^)]+\))?:"
+            emit_group "Documentation" "^- docs(\([^)]+\))?:"
+            other=$(git log "$RANGE" --no-merges --pretty=format:"- %s (\`%h\`)" | grep -Ev "^- (feat|fix|perf|refactor|docs)(\([^)]+\))?:" || true)
+            if [ -n "$other" ]; then
+              echo "### Maintenance & Tooling"
+              echo "$other"
+              echo ""
+            fi
+            echo "## Links"
+            echo "- **Documentation**: ${DOCS_URL}"
+            echo "- **Full Changelog**: ${COMPARE_URL}"
+            echo ""
+            echo "---"
+            echo "**Author:** Ravikirana Byadarahalli · **Sponsor:** [RV Anveshana](https://rvanveshana.com)"
+          } > release_notes.md
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          generate_release_notes: true
+          name: "KiranaVec ${{ inputs.tag || github.ref_name }}"
+          body_path: release_notes.md
+          generate_release_notes: false
+          append_body: false
           files: dist/*
