@@ -1,7 +1,9 @@
 # kirana: language=en
-# kiranavec/clustering.krn — Fast O(N*W) Temporal-Semantic Average-Linkage Burst Clustering.
-# Partitions items by capture time window (eliminating O(N^3) blowup on 1,000+ photo shoots),
-# then runs exact average-linkage agglomerative clustering inside each temporal slice.
+## kiranavec.clustering — Fast O(N*W) temporal-semantic average-linkage burst clustering.
+##
+## Partitions items by capture timestamp (`ts_ms`) into bounded temporal slices (eliminating
+## O(N^3) blowup on 1,000+ photo shoots), then runs exact average-linkage agglomerative
+## clustering inside each temporal slice.
 
 from kirana.buffers import dot
 from kiranavec.vectors import normalize_f32
@@ -137,6 +139,13 @@ def _sort_indices_by_ts(items: list) -> list:
         width = width * 2
     return order
 
+## Clusters items into burst groups using capture timestamp proximity and L2-normalized vector similarity.
+## Sorts items by `ts_ms`, splits them into bounded slices (max 28 items or whenever a gap exceeds `time_window_ms`),
+## and merges clusters via exact average-linkage affinity (with a small same-time bonus and cross-camera penalty).
+## @param items: List of item dicts, each containing `"id"`, `"ts_ms"` (timestamp in ms), `"vec"` (`f32` embedding buffer), and optional `"camera"` string.
+## @param sim_threshold: Minimum average-linkage affinity required to merge two clusters (default `0.84`).
+## @param time_window_ms: Maximum capture time gap in milliseconds for items to be linked; `<= 0.0` disables the time cutoff (default `15000.0`).
+## @returns List of clusters, where each cluster is a list of grouped item `"id"` values.
 def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
     n = items.length()
     if n == 0:

@@ -1,15 +1,25 @@
 # kirana: language=en
-# kiranavec/vectors.krn — Pure Kirana AOT vector normalization, cosine/L2 similarity & top-K search.
+## kiranavec.vectors — Pure Kirana AOT vector normalization, cosine/L2 similarity & top-K search.
+##
+## Operates directly on `kirana.buffers` `f32` vector buffers for L2 norm, unit normalization,
+## cosine similarity, Euclidean distance, and flat in-memory `VectorIndex` queries.
 
 from kirana.buffers import alloc, get as buf_get, set as buf_set, dot
 from kirana.math import sqrt
 
+## Computes the Euclidean (L2) magnitude of a numeric vector buffer.
+## @param vec: Input `kirana.buffers` numeric vector buffer.
+## @returns Non-negative L2 norm as `float` (`0.0` when squared norm is `<= 0.0`).
 def l2_norm(vec) -> float:
     sq = dot(vec, vec)
     if sq <= 0.0:
         return 0.0
     return sqrt(sq)
 
+## Returns a unit-length (`||v|| = 1.0`) `f32` copy of `vec` for fast dot-product cosine similarity.
+## Returns a zero-filled `f32` buffer of the same length when `l2_norm(vec) <= 1e-7`.
+## @param vec: Input `f32` vector buffer.
+## @returns Newly allocated L2-normalized `f32` buffer.
 def normalize_f32(vec):
     n = __kirana_buf_len(vec)
     out = alloc("f32", n)
@@ -23,6 +33,10 @@ def normalize_f32(vec):
         i = i + 1
     return out
 
+## Computes the cosine similarity between two vector buffers in the range `[-1.0, 1.0]`.
+## @param a: First vector buffer.
+## @param b: Second vector buffer.
+## @returns Cosine similarity as `float`, or `0.0` if either vector has norm `<= 1e-7`.
 def cosine_sim(a, b) -> float:
     na = l2_norm(a)
     nb = l2_norm(b)
@@ -30,6 +44,10 @@ def cosine_sim(a, b) -> float:
         return 0.0
     return dot(a, b) / (na * nb)
 
+## Computes the Euclidean (L2) distance between two vector buffers across their overlapping length.
+## @param a: First vector buffer.
+## @param b: Second vector buffer.
+## @returns Non-negative L2 distance as `float`.
 def l2_distance(a, b) -> float:
     n = __kirana_buf_len(a)
     m = __kirana_buf_len(b)
@@ -42,20 +60,35 @@ def l2_distance(a, b) -> float:
         i = i + 1
     return sqrt(acc)
 
+## In-memory flat vector index storing unit-normalized `f32` embeddings for top-K cosine similarity search.
 class VectorIndex:
+    ## Initializes an empty `VectorIndex` for embeddings of fixed dimension `dim`.
+    ## @param dim: Expected vector dimensionality (e.g., `512`).
     def __init__(dim: int):
         self.dim = dim
         self.ids = []
         self.vecs = []
 
+    ## Returns the number of vectors currently stored in the index.
+    ## @returns Indexed vector count as `int`.
     def count() -> int:
         return self.ids.length()
 
+    ## Normalizes `vec` to unit length and appends it to the index under `item_id`.
+    ## @param item_id: Identifier associated with the vector.
+    ## @param vec: Input `f32` embedding buffer.
+    ## @returns This `VectorIndex` instance for method chaining.
     def add(item_id: str, vec):
         self.ids.append(item_id)
         self.vecs.append(normalize_f32(vec))
         return self
 
+    ## Finds up to `top_k` indexed items with the highest cosine similarity to `query_vec` above `min_score`.
+    ## Uses partial selection sort (`O(N*K)`) over normalized dot products.
+    ## @param query_vec: Query `f32` embedding buffer (normalized internally).
+    ## @param top_k: Maximum number of matches to return (default `10`).
+    ## @param min_score: Minimum inclusive cosine similarity threshold (default `-1.0`).
+    ## @returns List of match dicts sorted by descending `"score"`, each containing `"id"` and `"score"`.
     def search(query_vec, top_k: int = 10, min_score: float = -1.0) -> list:
         q = normalize_f32(query_vec)
         scored = []

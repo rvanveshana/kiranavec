@@ -1,5 +1,8 @@
 # kirana: language=en
-# kiranavec/phash.krn — 64-bit Perceptual Hash Hamming distance & multi-band near-duplicate index.
+## kiranavec.phash — Perceptual hash Hamming distance & multi-band near-duplicate index.
+##
+## Provides hexadecimal and integer bitwise Hamming distance functions alongside `PhashIndex`
+## for fast multi-band near-duplicate lookup and duplicate grouping.
 
 def _hex_val(ch: str) -> int:
     lut = "0123456789abcdef"
@@ -17,6 +20,11 @@ def _pop4(n: int) -> int:
         i = i + 1
     return c
 
+## Computes the bitwise Hamming distance between two hexadecimal perceptual hash strings.
+## Compares nibbles across the overlapping prefix length of `a` and `b`.
+## @param a: First hexadecimal perceptual hash string.
+## @param b: Second hexadecimal perceptual hash string.
+## @returns Number of differing bits across the compared hexadecimal characters.
 def hamming_hex(a: str, b: str) -> int:
     n = a.length() if a.length() < b.length() else b.length()
     dist = 0
@@ -28,6 +36,10 @@ def hamming_hex(a: str, b: str) -> int:
         i = i + 1
     return dist
 
+## Computes the bitwise Hamming distance between two integer perceptual hashes over the lowest 48 bits.
+## @param a: First integer perceptual hash.
+## @param b: Second integer perceptual hash.
+## @returns Number of differing bits in the low 48 bits (`0` to `48`).
 def hamming_distance(a: int, b: int) -> int:
     va = int(a)
     vb = int(b)
@@ -49,12 +61,18 @@ def _band_key(h: int, band: int) -> int:
         i = i + 1
     return v % 65536
 
+## In-memory perceptual hash index supporting 4x16-bit multi-band lookup and duplicate grouping.
 class PhashIndex:
+    ## Initializes an empty `PhashIndex` with four 16-bit band hash tables.
     def __init__():
         self.ids = []
         self.hashes = []
         self.bands = [{}, {}, {}, {}]
 
+    ## Inserts an item ID and its integer perceptual hash into the index and all four 16-bit bands.
+    ## @param item_id: Unique identifier for the item.
+    ## @param h: Integer perceptual hash value.
+    ## @returns This `PhashIndex` instance for method chaining.
     def add(item_id: str, h: int):
         idx = self.ids.length()
         self.ids.append(item_id)
@@ -68,6 +86,11 @@ class PhashIndex:
             b = b + 1
         return self
 
+    ## Finds all indexed items within `max_dist` Hamming distance of `h`.
+    ## Uses 4-band pigeonhole acceleration when `max_dist <= 3` and falls back to a linear scan otherwise.
+    ## @param h: Query integer perceptual hash.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ## @returns List of match dicts, each containing `"id"` and `"distance"`.
     def query(h: int, max_dist: int = 8) -> list:
         seen = {}
         out = []
@@ -95,6 +118,10 @@ class PhashIndex:
             i = i + 1
         return out
 
+    ## Groups indexed items whose perceptual hashes are within `max_dist` of a group seed.
+    ## Only groups containing at least 2 items are returned.
+    ## @param max_dist: Maximum inclusive Hamming distance from a seed item to join its group (default `6`).
+    ## @returns List of duplicate groups, where each group is a list of item IDs of length `>= 2`.
     def find_duplicate_groups(max_dist: int = 6) -> list:
         n = self.ids.length()
         visited = []
