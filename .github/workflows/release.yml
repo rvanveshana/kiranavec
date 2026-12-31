@@ -20,6 +20,23 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Install KiranaLang toolchain & run tests
+        run: |
+          set -euo pipefail
+          mkdir -p _kirana_bin
+          URL="https://github.com/rvanveshana/kiranalang/releases/latest/download/kirana-linux-x86_64.tar.gz"
+          if curl -fsSL "$URL" -o _kirana_pkg.tar.gz; then
+            tar -xzf _kirana_pkg.tar.gz -C _kirana_bin
+          else
+            git clone --depth 1 https://github.com/rvanveshana/kiranalang.git _kiranalang
+            (cd _kiranalang && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
+            cp _kiranalang/zig-out/bin/kirana _kirana_bin/
+            cp -r _kiranalang/lib _kirana_bin/
+          fi
+          ./_kirana_bin/kirana test
       - name: Package Pure KiranaLang Library
         run: |
           mkdir -p dist
@@ -29,7 +46,7 @@ jobs:
         env:
           INPUT_TAG: ${{ inputs.tag }}
           DISPLAY_NAME: KiranaVec
-          TAGLINE: Pure-Kirana vector similarity search, banded perceptual-hash index, and temporal burst clustering.
+          TAGLINE: Pure-Kirana vector similarity search, 64-bit banded perceptual-hash index, and temporal burst clustering.
           DOCS_URL: https://rvanveshana.github.io/kiranavec/latest/
         run: |
           set -euo pipefail

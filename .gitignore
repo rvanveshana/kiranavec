@@ -2,6 +2,7 @@
 dist/
 .kirana/
 *.exe
+*.pdb
 *.log
 
 site/

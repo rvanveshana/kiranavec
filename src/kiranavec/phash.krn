@@ -1,85 +1,155 @@
 # kirana: language=en
-## kiranavec.phash — Perceptual hash Hamming distance & multi-band near-duplicate index.
+## kiranavec.phash — 64-bit perceptual hash Hamming distance & multi-band near-duplicate index.
 ##
-## Provides hexadecimal and integer bitwise Hamming distance functions alongside `PhashIndex`
-## for fast multi-band near-duplicate lookup and duplicate grouping.
+## Stores perceptual hashes as canonical 16-character lowercase hexadecimal strings so VM and
+## Native AOT runs produce identical results across all 64 bits. Indexes 4x4-char hex bands for
+## pigeonhole-accelerated lookups and uses multi-band candidate indexing for duplicate grouping.
 
-def _hex_val(ch: str) -> int:
-    lut = "0123456789abcdef"
-    idx = lut.find(ch.lower())
-    return idx if idx >= 0 else 0
+def _hex_digits() -> str:
+    return "0123456789abcdef"
 
 def _pop4(n: int) -> int:
-    c = 0
-    v = n
-    i = 0
-    while i < 4:
-        if (v % 2) != 0:
-            c = c + 1
-        v = v // 2
-        i = i + 1
-    return c
+    lut = [0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4]
+    return lut[n & 15]
 
-## Computes the bitwise Hamming distance between two hexadecimal perceptual hash strings.
-## Compares nibbles across the overlapping prefix length of `a` and `b`.
+def _hex_nibble(ch: str) -> int:
+    if ch.length() != 1:
+        raise "ValueError: invalid hexadecimal character '" + ch + "'"
+    idx = _hex_digits().find(ch.lower())
+    if idx < 0:
+        raise "ValueError: invalid hexadecimal character '" + ch + "'"
+    return idx
+
+def _int_to_hex16(val: int) -> str:
+    digits = _hex_digits()
+    nibs = []
+    v = int(val)
+    i = 0
+    while i < 16:
+        nib = v & 15
+        nibs.append(digits[nib : nib + 1])
+        v = v >> 4
+        i = i + 1
+    out = ""
+    j = 15
+    while j >= 0:
+        out = out + nibs[j]
+        j = j - 1
+    return out
+
+def _canonical_hex16(h) -> str:
+    t = type(h)
+    if t == "int":
+        return _int_to_hex16(h)
+    if t != "str":
+        raise "ValueError: hash must be a 16-char hex string or int, got " + t
+    if h.length() != 16:
+        raise "ValueError: expected 16-character hex hash, got length " + str(h.length())
+    digits = _hex_digits()
+    out = ""
+    i = 0
+    while i < 16:
+        nib = _hex_nibble(h[i : i + 1])
+        out = out + digits[nib : nib + 1]
+        i = i + 1
+    return out
+
+def _validate_max_dist(max_dist: int):
+    if type(max_dist) != "int" or max_dist < 0:
+        raise "ValueError: max_dist must be a non-negative integer, got " + str(max_dist)
+
+def _sort_hits_by_dist(hits: list) -> list:
+    n = hits.length()
+    i = 1
+    while i < n:
+        cur = hits[i]
+        cur_d = cur["distance"]
+        j = i - 1
+        while j >= 0 and hits[j]["distance"] > cur_d:
+            hits[j + 1] = hits[j]
+            j = j - 1
+        hits[j + 1] = cur
+        i = i + 1
+    return hits
+
+def _sort_ints_asc(vals: list) -> list:
+    n = vals.length()
+    i = 1
+    while i < n:
+        cur = vals[i]
+        j = i - 1
+        while j >= 0 and vals[j] > cur:
+            vals[j + 1] = vals[j]
+            j = j - 1
+        vals[j + 1] = cur
+        i = i + 1
+    return vals
+
+## Computes the bitwise Hamming distance between two equal-length hexadecimal perceptual hashes.
+## Rejects mismatched lengths or non-hexadecimal characters with `ValueError`.
 ## @param a: First hexadecimal perceptual hash string.
 ## @param b: Second hexadecimal perceptual hash string.
-## @returns Number of differing bits across the compared hexadecimal characters.
+## @returns Number of differing bits (`0` to `4 * len(a)`).
+## @raises ValueError: If inputs are not strings, lengths differ, or any char is not valid hex.
 def hamming_hex(a: str, b: str) -> int:
-    n = a.length() if a.length() < b.length() else b.length()
+    if type(a) != "str" or type(b) != "str":
+        raise "ValueError: hamming_hex expects two strings"
+    n = a.length()
+    if n != b.length():
+        raise "ValueError: hex hash length mismatch (" + str(n) + " != " + str(b.length()) + ")"
     dist = 0
     i = 0
     while i < n:
-        va = _hex_val(a[i:i + 1])
-        vb = _hex_val(b[i:i + 1])
-        dist = dist + _pop4(int(va) ^ int(vb))
+        va = _hex_nibble(a[i : i + 1])
+        vb = _hex_nibble(b[i : i + 1])
+        dist = dist + _pop4(va ^ vb)
         i = i + 1
     return dist
 
-## Computes the bitwise Hamming distance between two integer perceptual hashes over the lowest 48 bits.
-## @param a: First integer perceptual hash.
-## @param b: Second integer perceptual hash.
-## @returns Number of differing bits in the low 48 bits (`0` to `48`).
+## Computes the bitwise Hamming distance between two 64-bit integer hashes across all 64 bits.
+## @param a: First integer hash.
+## @param b: Second integer hash.
+## @returns Number of differing bits (`0` to `64`).
+## @raises ValueError: If inputs are not integers.
 def hamming_distance(a: int, b: int) -> int:
-    va = int(a)
-    vb = int(b)
+    if type(a) != "int" or type(b) != "int":
+        raise "ValueError: hamming_distance expects two integers"
+    x = a ^ b
     count = 0
     i = 0
-    while i < 48:
-        if (va % 2) != (vb % 2):
-            count = count + 1
-        va = va // 2
-        vb = vb // 2
+    while i < 16:
+        count = count + _pop4(x & 15)
+        x = x >> 4
         i = i + 1
     return count
 
-def _band_key(h: int, band: int) -> int:
-    v = int(h)
-    i = 0
-    while i < band:
-        v = v // 65536
-        i = i + 1
-    return v % 65536
-
-## In-memory perceptual hash index supporting 4x16-bit multi-band lookup and duplicate grouping.
+## In-memory 64-bit perceptual hash index using 4x4-char hex bands for VM/AOT parity.
 class PhashIndex:
-    ## Initializes an empty `PhashIndex` with four 16-bit band hash tables.
+    ## Initializes an empty `PhashIndex` with four 16-bit (4-char hex) band tables.
     def __init__():
         self.ids = []
         self.hashes = []
         self.bands = [{}, {}, {}, {}]
 
-    ## Inserts an item ID and its integer perceptual hash into the index and all four 16-bit bands.
+    ## Returns the number of perceptual hashes currently stored in the index.
+    ## @returns Indexed item count as `int`.
+    def count() -> int:
+        return self.ids.length()
+
+    ## Inserts an item ID and its 64-bit perceptual hash (16-char hex string or integer).
+    ## Stores the canonical lowercase 16-char hex representation and indexes all four 4-char bands.
     ## @param item_id: Unique identifier for the item.
-    ## @param h: Integer perceptual hash value.
+    ## @param h: 16-character hexadecimal hash string or 64-bit integer.
     ## @returns This `PhashIndex` instance for method chaining.
-    def add(item_id: str, h: int):
+    ## @raises ValueError: If `h` is not a valid 16-char hex string or integer.
+    def add(item_id: str, h):
+        ch = _canonical_hex16(h)
         idx = self.ids.length()
         self.ids.append(item_id)
-        self.hashes.append(h)
+        self.hashes.append(ch)
         b = 0
         while b < 4:
-            bk = str(_band_key(h, b))
+            bk = ch[b * 4 : b * 4 + 4]
             if not self.bands[b].contains(bk):
                 self.bands[b][bk] = []
             self.bands[b][bk].append(idx)
@@ -87,48 +157,91 @@ class PhashIndex:
         return self
 
     ## Finds all indexed items within `max_dist` Hamming distance of `h`.
-    ## Uses 4-band pigeonhole acceleration when `max_dist <= 3` and falls back to a linear scan otherwise.
-    ## @param h: Query integer perceptual hash.
+    ## Uses 4-band pigeonhole lookup when `max_dist <= 3` and full exact scan otherwise.
+    ## @param h: Query 16-character hex hash string or 64-bit integer.
     ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
-    ## @returns List of match dicts, each containing `"id"` and `"distance"`.
-    def query(h: int, max_dist: int = 8) -> list:
-        seen = {}
+    ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
+    ## @raises ValueError: If `h` is invalid or `max_dist < 0`.
+    def query(h, max_dist: int = 8) -> list:
+        _validate_max_dist(max_dist)
+        ch = _canonical_hex16(h)
         out = []
         if max_dist <= 3:
-            # Pigeonhole principle: >= 1 of 4 16-bit bands must match identically!
+            seen = {}
             b = 0
             while b < 4:
-                bk = str(_band_key(h, b))
+                bk = ch[b * 4 : b * 4 + 4]
                 if self.bands[b].contains(bk):
                     for idx in self.bands[b][bk]:
                         k = str(idx)
                         if not seen.contains(k):
                             seen[k] = true
-                            d = hamming_distance(h, self.hashes[idx])
+                            d = hamming_hex(ch, self.hashes[idx])
                             if d <= max_dist:
                                 out.append({"id": self.ids[idx], "distance": d})
                 b = b + 1
-            return out
+            return _sort_hits_by_dist(out)
         i = 0
         n = self.ids.length()
         while i < n:
-            d = hamming_distance(h, self.hashes[i])
+            d = hamming_hex(ch, self.hashes[i])
             if d <= max_dist:
                 out.append({"id": self.ids[i], "distance": d})
             i = i + 1
-        return out
+        return _sort_hits_by_dist(out)
+
+    ## Finds all indexed items within `max_dist` Hamming distance of `hash_val`.
+    ## Unified alias for `query(hash_val, max_dist)`.
+    ## @param hash_val: Query 16-character hex hash string or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
+    ## @raises ValueError: If `hash_val` is invalid or `max_dist < 0`.
+    def query_within(hash_val, max_dist: int = 8) -> list:
+        return self.query(hash_val, max_dist)
+
+    def _build_band_tables(band_count: int, band_chars: int) -> list:
+        tables = []
+        b = 0
+        while b < band_count:
+            tables.append({})
+            b = b + 1
+        n = self.hashes.length()
+        i = 0
+        while i < n:
+            ch = self.hashes[i]
+            b = 0
+            while b < band_count:
+                bk = ch[b * band_chars : (b + 1) * band_chars]
+                if not tables[b].contains(bk):
+                    tables[b][bk] = []
+                tables[b][bk].append(i)
+                b = b + 1
+            i = i + 1
+        return tables
 
     ## Groups indexed items whose perceptual hashes are within `max_dist` of a group seed.
+    ## Uses 4-band pigeonhole candidates for `max_dist <= 3`, 8-band (8-bit) candidates for
+    ## `4 <= max_dist <= 7`, and exact linear fallback for `max_dist >= 8`.
     ## Only groups containing at least 2 items are returned.
-    ## @param max_dist: Maximum inclusive Hamming distance from a seed item to join its group (default `6`).
+    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (default `6`).
     ## @returns List of duplicate groups, where each group is a list of item IDs of length `>= 2`.
+    ## @raises ValueError: If `max_dist < 0`.
     def find_duplicate_groups(max_dist: int = 6) -> list:
+        _validate_max_dist(max_dist)
         n = self.ids.length()
+        if n < 2:
+            return []
         visited = []
         i = 0
         while i < n:
             visited.append(false)
             i = i + 1
+        use_bands = max_dist <= 7
+        band_count = 4 if max_dist <= 3 else 8
+        band_chars = 4 if max_dist <= 3 else 2
+        tables = self.bands if max_dist <= 3 else (
+            self._build_band_tables(8, 2) if use_bands else []
+        )
         groups = []
         i = 0
         while i < n:
@@ -136,14 +249,34 @@ class PhashIndex:
                 i = i + 1
                 continue
             visited[i] = true
-            grp = [self.ids[i]]
-            j = i + 1
-            while j < n:
-                if not visited[j] and hamming_distance(self.hashes[i], self.hashes[j]) <= max_dist:
+            hi = self.hashes[i]
+            matched_idxs = []
+            if use_bands:
+                seen = {}
+                b = 0
+                while b < band_count:
+                    bk = hi[b * band_chars : (b + 1) * band_chars]
+                    if tables[b].contains(bk):
+                        for j in tables[b][bk]:
+                            if j > i and not visited[j]:
+                                k = str(j)
+                                if not seen.contains(k):
+                                    seen[k] = true
+                                    if hamming_hex(hi, self.hashes[j]) <= max_dist:
+                                        matched_idxs.append(j)
+                    b = b + 1
+                _sort_ints_asc(matched_idxs)
+            else:
+                j = i + 1
+                while j < n:
+                    if not visited[j] and hamming_hex(hi, self.hashes[j]) <= max_dist:
+                        matched_idxs.append(j)
+                    j = j + 1
+            if matched_idxs.length() > 0:
+                grp = [self.ids[i]]
+                for j in matched_idxs:
                     visited[j] = true
                     grp.append(self.ids[j])
-                j = j + 1
-            if grp.length() > 1:
                 groups.append(grp)
             i = i + 1
         return groups

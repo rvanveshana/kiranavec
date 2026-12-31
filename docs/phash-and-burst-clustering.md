@@ -1,31 +1,31 @@
-# Perceptual Hash Indexing & Temporal Burst Clustering
+# 64-Bit Perceptual Hash Indexing & Temporal Burst Clustering
 
-Detect near-duplicate photos with `hamming_distance`, `hamming_hex`, and 4-band `PhashIndex`, and group camera bursts accurately using `cluster_temporal_graph()` without chaining drift.
+Detect near-duplicate images across all 64 bits with `hamming_distance`, `hamming_hex`, and multi-band `PhashIndex`, and group camera bursts accurately with `cluster_temporal_graph()` without chaining drift or arbitrary slice cutoffs.
 
-Photo culling, media deduplication, and event photography pipelines require two complementary capabilities: fast bitwise perceptual hash lookup for identical or slightly recompressed shots, and temporal-semantic clustering for continuous-shutter bursts where subjects move slightly between frames. **KiranaVec** implements both in pure KiranaLang (`kiranavec.phash` and `kiranavec.clustering`).
+Photo culling, media deduplication, and event photography pipelines require two complementary capabilities: fast bitwise perceptual hash lookup for identical or recompressed images, and temporal-semantic clustering for continuous-shutter bursts where subjects move between frames. **KiranaVec** implements both in pure KiranaLang (`kiranavec.phash` and `kiranavec.clustering`).
 
 ```mermaid
 flowchart LR
-    subgraph Deduplication["Perceptual Hash Pipeline (kiranavec.phash)"]
-        H1["Integer pHash (48-bit)"] --> PIdx["PhashIndex (4 x 16-bit Bands)"]
-        H2["Hex pHash (64-bit, e.g. KiranaIMG)"] --> HHex["hamming_hex(a, b)"]
-        PIdx --> Q["query(h, max_dist)"]
-        PIdx --> G["find_duplicate_groups(max_dist)"]
+    subgraph Deduplication["64-Bit Perceptual Hash Pipeline (kiranavec.phash)"]
+        HIn["16-Char Hex String or 64-Bit Int"] --> Canon["Canonical 16-Char Lowercase Hex"]
+        Canon --> PIdx["PhashIndex (4x16-Bit Bands)"]
+        PIdx --> Q["query / query_within"]
+        PIdx --> G["find_duplicate_groups (4-Band / 8-Band)"]
     end
     subgraph Bursts["Burst Clustering Pipeline (kiranavec.clustering)"]
-        Items["{id, ts_ms, vec, camera?}"] --> Sort["O(N log N) Merge Sort by ts_ms"]
-        Sort --> Slice["Bounded Slices (W <= 28 or dt > window)"]
-        Slice --> Aff["Pairwise Affinity (Cosine + Time Bonus - Camera Penalty)"]
-        Aff --> Agg["Average-Linkage Agglomerative Merge"]
-        Agg --> Out["Accurate Burst Clusters"]
+        Items["{id, ts_ms|ts, vec, camera?}"] --> Sort["O(N log N) Merge Sort"]
+        Sort --> Gap["Split Strictly on Time Gaps (> window)"]
+        Gap --> UPGMA["Upper-Triangle Incremental Average Linkage"]
+        UPGMA --> BMerge["Boundary-Overlap Merge (> 96 items)"]
+        BMerge --> Out["Accurate Burst Clusters"]
     end
 ```
 
 ---
 
-## Bitwise Hamming Distance Functions
+## Bitwise 64-Bit Hamming Distance Functions
 
-KiranaVec provides two complementary Hamming distance helpers depending on whether your hashes are stored as integers or hexadecimal strings.
+KiranaVec provides two validated Hamming distance functions covering all **64 bits**:
 
 ```kirana
 from kiranavec import hamming_distance, hamming_hex
@@ -33,20 +33,26 @@ from kiranavec import hamming_distance, hamming_hex
 
 ### `hamming_distance(a: int, b: int) -> int`
 
-Compares two integer perceptual hashes bit-by-bit across the **lowest 48 bits**, returning the number of differing bits (`0` to `48`). Operating across 48 bits guarantees identical deterministic results across both the KiranaLang VM (48-bit signed integer precision) and Native AOT builds.
+Computes the bitwise Hamming distance between two 64-bit integers across all **16 nibbles (64 bits)**, returning `0` to `64`. Works cleanly on both non-negative integers and two's-complement negative 64-bit integers (for example, `hamming_distance(-1, 0) == 64`). Raises `ValueError` if either argument is not an `int`.
 
 ```kirana
+# kirana: language=en
 from kiranavec import hamming_distance
 
 print(hamming_distance(255, 255))  # 0 (identical)
-print(hamming_distance(255, 252))  # 2 (lowest 2 bits differ: 11111111 vs 11111100)
+print(hamming_distance(255, 252))  # 2 (lowest 2 bits differ)
+print(hamming_distance(-1, 0))     # 64 (all 64 bits differ)
 ```
 
 ### `hamming_hex(a: str, b: str) -> int`
 
-Computes the bitwise Hamming distance between two hexadecimal perceptual hash strings (case-insensitive) by XOR-popcounting each 4-bit hex nibble across the overlapping prefix length `min(len(a), len(b))`. For 16-character hexadecimal hashes such as those emitted by **`KiranaIMG.phash_hex()`**, `hamming_hex` compares all **64 bits** (`0` to `64`).
+Computes the bitwise Hamming distance between two **equal-length** hexadecimal perceptual hash strings (case-insensitive) by XOR-popcounting each 4-bit hex nibble. For 16-character hashes emitted by **`KiranaIMG.phash_hex()`**, `hamming_hex` compares all **64 bits** (`0` to `64`) with 100% VM and Native AOT parity.
+
+- Raises `ValueError` if `a.length() != b.length()`.
+- Raises `ValueError` if either string contains any non-hexadecimal character (never maps invalid characters like `'z'` to `0`).
 
 ```kirana
+# kirana: language=en
 from kiranavec import hamming_hex
 
 h1 = "e56e0cb2bee14518"
@@ -57,21 +63,21 @@ print("Near duplicate distance:", hamming_hex(h1, h2))  # 1 bit
 print("Unrelated photo distance:", hamming_hex(h1, h3)) # 31 bits
 ```
 
-### Practical Hamming Distance Thresholds
+### Practical 64-Bit Hamming Distance Thresholds
 
 | Hamming Distance | Typical Visual Relationship | Recommended Action |
 | :---: | :--- | :--- |
 | **`0`** | Exact visual match or lossless re-save | Automatic duplicate candidate |
-| **`1` – `3`** | JPEG recompression, minor EXIF/metadata edit, tiny exposure shift | Ultra-fast 4-band pigeonhole lookup in `PhashIndex.query()` |
-| **`4` – `8`** | Slight resize, watermark, subtle crop, or handheld micro-shake | Standard near-duplicate detection (`default max_dist = 8`) |
-| **`9` – `12`** | Similar framing with noticeable subject or lighting change | Review alongside semantic cosine similarity |
+| **`1` – `3`** | JPEG recompression, metadata edit, tiny exposure shift | Ultra-fast 4-band pigeonhole lookup (`PhashIndex.query_within`) |
+| **`4` – `7`** | Slight resize, watermark, subtle crop, handheld micro-shake | 8-band accelerated duplicate grouping (`find_duplicate_groups`) |
+| **`8` – `12`** | Similar framing with noticeable subject or lighting change | Combine with semantic cosine similarity (`VectorIndex`) |
 | **`> 12`** | Distinct compositions or unrelated scenes | Treat as different shots |
 
 ---
 
-## Fast Near-Duplicate Lookup with `PhashIndex`
+## Fast 64-Bit Near-Duplicate Lookup with `PhashIndex`
 
-`PhashIndex` stores integer perceptual hashes alongside four 16-bit band hash tables (`bands[0..3]`), accelerating strict near-duplicate queries using the **pigeonhole principle**.
+`PhashIndex` canonicalizes every inserted hash into a **16-character lowercase hexadecimal string** (`0-9a-f`) and indexes its four 4-character (16-bit) hex bands (`h[0:4]`, `h[4:8]`, `h[8:12]`, `h[12:16]`). Both **16-character hex strings** and **64-bit integers** are accepted interchangeably across `.add()`, `.query()`, and `.query_within()`.
 
 ### Constructor & Methods
 
@@ -81,19 +87,19 @@ from kiranavec import PhashIndex, create_phash_index
 
 | Symbol | Signature | Behavior |
 | :--- | :--- | :--- |
-| `create_phash_index` | `create_phash_index() -> PhashIndex` | Convenience factory returning an empty `PhashIndex` |
-| `.add` | `pi.add(item_id: str, h: int) -> PhashIndex` | Stores `item_id` and integer hash `h` and indexes its four 16-bit bands (`h // 65536^b % 65536`); returns `self` for chaining |
-| `.query` | `pi.query(h: int, max_dist: int = 8) -> list` | Returns `[{"id": str, "distance": int}, ...]` for all items with `hamming_distance(h, item_h) <= max_dist` |
-| `.find_duplicate_groups` | `pi.find_duplicate_groups(max_dist: int = 6) -> list` | Groups items within `max_dist` of each unvisited seed and returns only groups of length `>= 2` |
+| `PhashIndex` | `PhashIndex()` | Creates an empty 64-bit multi-band perceptual hash index |
+| `create_phash_index` | `create_phash_index() -> PhashIndex` | Convenience factory returning `PhashIndex()` |
+| `.count` | `pi.count() -> int` | Returns the total number of indexed perceptual hashes |
+| `.add` | `pi.add(item_id: str, h) -> PhashIndex` | Canonicalizes 16-char hex string or 64-bit int `h`, indexes its four 4-char bands; returns `self` |
+| `.query` | `pi.query(h, max_dist: int = 8) -> list` | Returns `[{"id": str, "distance": int}, ...]` sorted by ascending `"distance"` for items within `max_dist` |
+| `.query_within` | `pi.query_within(hash_val, max_dist: int = 8) -> list` | Unified alias for `.query(hash_val, max_dist)` |
+| `.find_duplicate_groups` | `pi.find_duplicate_groups(max_dist: int = 6) -> list` | Groups near-duplicates within `max_dist` using 4-band (`<= 3`), 8-band (`4..7`), or exact scan (`>= 8`); omits singletons |
 
-### How 4-Band Pigeonhole Acceleration Works
+### Multi-Band Pigeonhole Acceleration (Zero False Negatives)
 
-When you call `pi.query(h, max_dist)` with **`max_dist <= 3`**:
-
-1. A hash is split into **4 non-overlapping 16-bit bands**.
-2. By the pigeonhole principle, if two hashes differ in at most `3` bit positions, **at least one of the 4 bands must match identically**.
-3. `PhashIndex` probes only the matching bucket in each of the 4 band tables, deduplicates candidate indices, and runs exact `hamming_distance` verification—eliminating >99% of comparisons on large photo libraries.
-4. When `max_dist > 3` (including the default `max_dist = 8`), `query()` automatically falls back to a linear scan so zero true positives are ever missed.
+- **Queries with `max_dist <= 3` (4-Band Index)**: Any two 64-bit hashes differing in at most `3` bits must share at least one identical 16-bit (4-char) band. `PhashIndex` probes only those four buckets, deduplicates candidate indices, and runs exact `hamming_hex` verification.
+- **Duplicate Grouping with `4 <= max_dist <= 7` (8-Band Index)**: `find_duplicate_groups()` builds an `O(N)` 8-band table over 8-bit (2-char) hex slices. Because 7 bit flips across 8 disjoint slices leave at least one slice untouched, candidate pruning avoids `O(N^2)` brute force while preserving **100% exact recall** — even for pairs differing by 1 bit in each of the four 16-bit bands (`distance = 4`).
+- **Thresholds `>= 8`**: Falls back cleanly to exact comparison so zero matches are missed.
 
 ### Complete `PhashIndex` Example
 
@@ -102,36 +108,30 @@ When you call `pi.query(h, max_dist)` with **`max_dist <= 3`**:
 from kiranavec import create_phash_index
 
 pi = create_phash_index()
-(
-    pi
-    .add("IMG_001", 1048575)   # 0x0FFFFF
-    .add("IMG_002", 1048574)   # 1 bit away from IMG_001
-    .add("IMG_003", 1048572)   # 2 bits away from IMG_001
-    .add("IMG_099", 999999999) # unrelated frame
-)
+pi.add("IMG_001", "a1b2c3d4e5f60708")
+pi.add("IMG_002", "a1b2c3d4e5f60709")  # 1 bit away
+pi.add("IMG_003", "a1b2c3d4e5f6070b")  # 2 bits away
+pi.add("IMG_099", "1122334455667788")  # unrelated frame
 
-# Pigeonhole-accelerated query (max_dist <= 3)
-exact_hits = pi.query(1048575, max_dist=2)
+# 4-band pigeonhole query (sorted closest first)
+exact_hits = pi.query_within("a1b2c3d4e5f60708", max_dist=2)
 for hit in exact_hits:
     print("Match:", hit["id"], "Hamming:", hit["distance"])
 
-# Partition entire index into duplicate groups (only groups with >= 2 items)
+# Band-accelerated duplicate grouping (omits singletons)
 groups = pi.find_duplicate_groups(max_dist=4)
 for grp in groups:
     print("Duplicate group:", grp)
 # Output: Duplicate group: ["IMG_001", "IMG_002", "IMG_003"]
 ```
 
-> [!NOTE]
-> `PhashIndex.find_duplicate_groups(max_dist)` uses deterministic seed-order grouping: the first unvisited item opens a group and claims all remaining unvisited items within `max_dist` bits of that seed. Singletons (unique photos with no matches) are omitted from the returned list.
-
 ---
 
 ## Temporal-Semantic Burst Clustering (`cluster_temporal_graph`)
 
-Perceptual hashes alone fail on continuous-shutter bursts where a person blinks, turns their head, or walks across the frame—the pixel hash shifts too far even though the frames belong to the same moment. Conversely, naive single-linkage clustering on visual embeddings suffers from **chaining drift**: Frame 1 matches Frame 2, Frame 2 matches Frame 3, and soon an entire 20-minute ceremony collapses into one unusable cluster.
+Perceptual hashes alone miss continuous-shutter bursts when subjects blink, turn, or walk across the frame. Conversely, naive single-linkage clustering on embeddings suffers from **chaining drift**, collapsing entire event sequences into one giant cluster.
 
-`cluster_temporal_graph()` solves both problems with **bounded-slice, average-linkage agglomerative clustering** over L2-normalized embeddings and EXIF capture timestamps.
+`cluster_temporal_graph()` combines **EXIF timestamp proximity**, **unit-normalized visual similarity**, **cross-camera separation**, and **exact incremental average-linkage (UPGMA) agglomerative merging**.
 
 ### Function Signature & Input Schema
 
@@ -139,9 +139,9 @@ Perceptual hashes alone fail on continuous-shutter bursts where a person blinks,
 from kiranavec import cluster_temporal_graph
 
 clusters = cluster_temporal_graph(
-    items,                 # list[dict]
-    sim_threshold=0.84,    # float, minimum average-linkage affinity to merge
-    time_window_ms=15000.0 # float, max capture gap in ms (<= 0.0 disables cutoff)
+    items,                  # list[dict]
+    sim_threshold=0.84,     # float, minimum average-linkage affinity to merge
+    time_window_ms=15000.0  # float, max capture gap in ms (<= 0.0 disables cutoff)
 )
 ```
 
@@ -150,66 +150,43 @@ Each dictionary in `items` must provide:
 | Field | Type | Required | Description |
 | :--- | :--- | :---: | :--- |
 | `"id"` | `str` | Yes | Unique item identifier returned inside the output clusters |
-| `"ts_ms"` | `int` or `float` | Yes | Capture timestamp in milliseconds (e.g., EXIF epoch milliseconds) |
-| `"vec"` | `f32` buffer | Yes | Embedding vector (`kirana.buffers` `f32`), normalized internally |
+| `"ts_ms"` or `"ts"` | `int` or `float` | Yes | Capture timestamp in milliseconds (`"ts_ms"` checked first, `"ts"` accepted as fallback) |
+| `"vec"` | `f32` buffer or numeric `list` | Yes | Embedding vector (normalized internally; all items must share the same dimension) |
 | `"camera"` | `str` | No | Optional camera body identifier (e.g., `"Canon R5"`, `"Sony A7IV"`) |
 
-Returns `list[list[str]]`: a list of clusters, where each cluster is a list of `"id"` strings (including singletons `[id]` for isolated shots).
+Returns `list[list[str]]`: a list of clusters, where each cluster is a list of grouped `"id"` values (including singletons `[id]` for standalone frames). Missing required fields or mismatched vector dimensions raise `ValueError`.
 
 ---
 
 ### Inside `cluster_temporal_graph()` — Step-by-Step Internals
 
-Understanding the five exact stages in `src/kiranavec/clustering.krn` makes tuning effortless:
-
-#### 1. Upfront Unit Normalization
-Every item's `"vec"` buffer is normalized once via `normalize_f32(it["vec"])` so all pairwise visual similarities reduce to a single `dot(vec_a, vec_b)`.
-
-#### 2. `O(N log N)` Iterative Merge Sort by `ts_ms`
-Item indices are sorted chronologically by `ts_ms` using an iterative bottom-up merge sort (`_sort_indices_by_ts`), keeping memory predictable and avoiding recursion-depth limits on 10,000+ photo shoots.
-
-#### 3. Bounded Temporal Slicing (`O(N * W)` Scalability)
-Instead of building an `N x N` similarity matrix (which explodes to `O(N^3)` agglomerative runtime on multi-thousand-photo weddings), the sorted timeline is split into independent temporal slices. A new slice starts whenever **either** condition triggers:
-
-- **Time gap exceeded**: `time_window_ms > 0.0` and `(cur_ts - prev_ts) > time_window_ms`
-- **Slice size cap reached**: `cur_slice.length() >= 28` (`max_slice = 28`)
-
-Because each slice holds at most 28 items, inner agglomerative merging is strictly bounded (`W <= 28`), yielding linear **`O(N * W)`** scaling across massive shoots.
-
-#### 4. Pairwise Affinity Scoring (`_pair_affinity`)
-For every pair `(a, b)` inside a slice with `dt = |a["ts_ms"] - b["ts_ms"]|`:
-
-1. **Hard Temporal Cutoff**: If `time_window_ms > 0.0` and `dt > time_window_ms`, pairwise affinity is **`-1.0`**. During average-linkage checks (`_cluster_avg_sim`), **any pair below `-0.5` vetoes merging the two clusters** (`return -1.0`), strictly preventing clusters from stretching across time gaps.
-2. **Base Visual Cosine Similarity**: `sim = dot(vec_a, vec_b)`.
-3. **Cross-Camera Penalty (`-0.08`)**: If both items provide non-empty `"camera"` strings and `a["camera"] != b["camera"]`, `0.08` is subtracted (`sim = sim - 0.08`). Two photographers shooting the same ceremony from different angles must share significantly stronger visual similarity to merge into one burst.
-4. **Temporal Proximity Bonus (`+0.00` to `+0.05`)**: When `time_window_ms > 0.0`, an extra `(1.0 - (dt / time_window_ms)) * 0.05` is added—rewarding rapid consecutive frames captured milliseconds apart (`+0.05` at `dt = 0`) while tapering smoothly to `0.0` at `dt == time_window_ms`.
-
-#### 5. Exact Average-Linkage Agglomerative Merging
-Each slice starts with singleton clusters `[0], [1], ..., [m-1]`. On each iteration:
-
-- Computes the **mean affinity across all cross-cluster pairs** `(i in C1, j in C2)`.
-- Merges only the single highest-scoring pair whose average affinity is `>= sim_threshold` (and has zero vetoed `<-0.5` pairs).
-- Stops immediately once no cluster pair meets `sim_threshold`.
-
-Because **every** photo in cluster A must stay visually compatible with **every** photo in cluster B on average, chaining drift is mathematically eliminated.
+1. **Validation & Unit Normalization**: Validates every item dictionary, normalizes every `"vec"` once via `normalize_f32()`, and enforces consistent vector dimensionality across all items.
+2. **`O(N log N)` Iterative Merge Sort**: Sorts indices chronologically by capture timestamp without recursion limits.
+3. **Strict Temporal-Gap Segmentation**: Splits the sorted timeline strictly where `(cur_ts - prev_ts) > time_window_ms`. Continuous 40-shot or 80-shot bursts are never artificially split at an arbitrary small slice cap.
+4. **Upper-Triangle Pairwise Affinity**:
+   - **Hard Temporal Cutoff (`-2.0` sentinel)**: When `time_window_ms > 0.0` and `dt > time_window_ms`, pairwise affinity is `-2.0`. Average-linkage merging vetoes any cluster pair containing an affinity `< -1.5`, strictly preventing clusters from stretching across time windows while never misclassifying legitimate negative cosine similarities (`[-1.0, -0.5)`).
+   - **Base Visual Cosine Similarity**: `dot(vec_a, vec_b)` clamped to `[-1.0, 1.0]`.
+   - **Cross-Camera Penalty (`-0.08`)**: Applied when both items provide different non-empty `"camera"` values.
+   - **Temporal Proximity Bonus (`+0.00` to `+0.05`)**: When `time_window_ms > 0.0`, adds `(1.0 - (dt / time_window_ms)) * 0.05`, favoring rapid consecutive frames.
+5. **Incremental UPGMA Merging (`O(W^2)`) & Boundary-Overlap Merging**:
+   - Maintains cluster-pair affinity sums and veto flags incrementally via the Lance-Williams update (`O(W)` per merge) so exact average linkage runs cleanly without `O(W^4)` nested rescanning.
+   - If a single unbroken temporal segment exceeds 96 items, it is clustered in 96-item chunks and reconciled across overlapping chunk boundaries using the same exact average-linkage merge pass — keeping huge continuous bursts intact without quadratic blowup.
 
 ---
 
-### Tuning `sim_threshold` and `time_window_ms` for Real Camera Bursts
-
-Because the proximity bonus adds up to `+0.05` for sub-second shots and cross-camera shots incur `-0.08`, choose thresholds matched to your shooting scenario:
+### Tuning `sim_threshold` and `time_window_ms`
 
 | Photography / Media Scenario | Recommended `sim_threshold` | Recommended `time_window_ms` | Notes |
 | :--- | :---: | :---: | :--- |
-| **Strict burst culling (10–30 fps continuous shutter)** | `0.88` – `0.92` | `3000.0` – `5000.0` | Groups only identical pose/framing bursts for eye-sharpness picking |
-| **General event & wedding photography (default)** | **`0.84`** | **`15000.0`** | Balanced default; groups a posed portrait sequence across 15 seconds |
-| **Portrait session / posed group shots** | `0.80` – `0.85` | `30000.0` – `60000.0` | Allows slower pose adjustments between shutter clicks |
-| **Fast sports / wildlife bursts** | `0.82` – `0.86` | `2000.0` – `4000.0` | Shorter time window compensates for rapid background panning |
-| **Multi-camera dual-shooter event** | `0.84` – `0.88` | `10000.0` – `15000.0` | Pass `"camera"` EXIF body name so the `-0.08` penalty keeps angle A and angle B separate |
-| **Pure visual clustering (ignore timestamps)** | `0.86` – `0.90` | `0.0` | Setting `time_window_ms <= 0.0` disables time cutoff and time bonus completely |
+| **Strict burst culling (10–30 fps continuous shutter)** | `0.88` – `0.92` | `3000.0` – `5000.0` | Groups only tight identical-pose frames for eye-sharpness picking |
+| **General event & wedding photography (default)** | **`0.84`** | **`15000.0`** | Balanced default for posed portrait & ceremony sequences |
+| **Portrait session / posed group shots** | `0.80` – `0.85` | `30000.0` – `60000.0` | Allows slower pose adjustments between frames |
+| **Fast sports / wildlife bursts** | `0.82` – `0.86` | `2000.0` – `4000.0` | Tighter time cutoff compensates for rapid background panning |
+| **Multi-camera dual-shooter event** | `0.84` – `0.88` | `10000.0` – `15000.0` | Pass `"camera"` EXIF body name so the `-0.08` penalty separates angles |
+| **Pure visual clustering (ignore timestamps)** | `0.86` – `0.90` | `0.0` | Setting `time_window_ms <= 0.0` disables time cutoff and time bonus |
 
 > [!WARNING]
-> Because simultaneous shots (`dt ≈ 0`) receive a `+0.05` temporal bonus, a `sim_threshold` of `0.84` merges back-to-back same-camera frames with raw cosine similarity `>= 0.79`, while frames separated by 14.9 seconds require cosine similarity `>= 0.84`, and frames from different `"camera"` bodies require `>= 0.87` even when shot simultaneously.
+> Because simultaneous same-camera shots (`dt ≈ 0`) receive a `+0.05` proximity bonus, `sim_threshold = 0.84` merges back-to-back frames with raw cosine similarity `>= 0.79`, frames 14.9 seconds apart require `>= 0.84`, and frames from different `"camera"` bodies require `>= 0.87` even when shot simultaneously.
 
 ---
 
@@ -217,20 +194,11 @@ Because the proximity bonus adds up to `+0.05` for sub-second shots and cross-ca
 
 ```kirana
 # kirana: language=en
-from kirana.buffers import alloc, set as buf_set
 from kiranavec import cluster_temporal_graph
 
-def make_vec4(a: float, b: float, c: float, d: float):
-    v = alloc("f32", 4)
-    buf_set(v, 0, a)
-    buf_set(v, 1, b)
-    buf_set(v, 2, c)
-    buf_set(v, 3, d)
-    return v
-
-bride_a = make_vec4(1.00, 0.10, 0.00, 0.00)
-bride_b = make_vec4(0.98, 0.20, 0.00, 0.00)
-cake    = make_vec4(0.00, 0.00, 1.00, 0.10)
+bride_a = [1.00, 0.10, 0.00, 0.00]
+bride_b = [0.98, 0.20, 0.00, 0.00]
+cake    = [0.00, 0.00, 1.00, 0.10]
 
 shots = [
     {"id": "R5_0001", "ts_ms": 1000,  "camera": "Canon R5", "vec": bride_a},
@@ -244,15 +212,15 @@ clusters = cluster_temporal_graph(shots, sim_threshold=0.85, time_window_ms=1000
 for cl in clusters:
     print("Burst cluster:", cl)
 # Output:
-# Burst cluster: ["R5_0001", "R5_0002"]   (same burst, same camera, high visual match)
-# Burst cluster: ["R5_0003"]              (different scene despite close timestamp)
-# Burst cluster: ["R5_0090"]              (same visual scene, outside 10s time window)
+# Burst cluster: ["R5_0001", "R5_0002"]
+# Burst cluster: ["R5_0003"]
+# Burst cluster: ["R5_0090"]
 ```
 
 ---
 
 ## Next Steps
 
-- Learn how to build and persist embedding indexes in [Vector Search, Distance Metrics & Persistence](vector-search-and-metrics.md).
-- Inspect module internals in [Architecture & Algorithms](architecture.md).
-- Browse all exported classes and functions in the [API Reference](../api/kiranavec/).
+- Build persistent semantic search indexes in [Vector Search, Distance Metrics & Persistence](vector-search-and-metrics.md).
+- Read algorithm complexity and module details in [Architecture & Algorithms](architecture.md).
+- Browse every exported signature in the [API Reference](../api/kiranavec/).
