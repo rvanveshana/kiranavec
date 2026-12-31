@@ -1,11 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/</loc><priority>1.0</priority></url>
-<url><loc>https://rvanveshana.github.io/kiranavec/latest/guides/api-reference/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/guides/architecture/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/guides/cookbook-and-examples/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/guides/use-cases-and-advantages/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/api/kiranavec-clustering/</loc><priority>0.8</priority></url>
-<url><loc>https://rvanveshana.github.io/kiranavec/latest/api/kiranavec-phash/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/api/kiranavec-vectors/</loc><priority>0.8</priority></url>
+<url><loc>https://rvanveshana.github.io/kiranavec/latest/api/kiranavec-phash/</loc><priority>0.8</priority></url>
 <url><loc>https://rvanveshana.github.io/kiranavec/latest/api/kiranavec/</loc><priority>0.8</priority></url>
 </urlset>
