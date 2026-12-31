@@ -6,14 +6,17 @@
                      "v0.1"
                  ],
     "versionGranularity":  "minor",
-    "description":  "Pure-Kirana AOT vector similarity search, pHash indexing \u0026 burst clustering.",
+    "description":  "Pure-Kirana AOT vector similarity search, pHash indexing, and burst clustering.",
+    "author":  "Ravikirana Byadarahalli",
+    "sponsorName":  "RV Anveshana",
+    "sponsorUrl":  "https://rvanveshana.com",
     "repoUrl":  "https://github.com/rvanveshana/kiranavec",
     "baseUrl":  "https://rvanveshana.github.io/kiranavec",
     "docsDir":  "docs",
+    "assetsDir":  "docs/assets",
     "sources":  [
                     "src"
                 ],
     "outDir":  "site",
-    "accent":  "#10b981",
-    "customFooterHtml":  "Built with KiranaDoc \u0026middot; Author: Ravikirana Byadarahalli \u0026middot; Sponsored by \u003ca href=\"https://rvanveshana.com\" target=\"_blank\" rel=\"noopener\"\u003eRV Anveshana\u003c/a\u003e"
+    "accent":  "#10b981"
 }
