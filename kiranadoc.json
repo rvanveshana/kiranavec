@@ -21,21 +21,23 @@
     "accent":  "#10b981",
     "sponsors":  {
                      "enabled":  true,
-                     "title":  "Sponsors \u0026 Supporters",
-                     "subtitle":  "Independent open-source R\u0026D supported by our sponsors and community backers.",
+                     "title":  "Powered by Our Sponsors",
+                     "subtitle":  "Independent open-source engineering illuminated by our sponsors and community backers.",
                      "showOnHome":  true,
-                     "showInSidebar":  true,
+                     "showInRightRail":  true,
+                     "rotateSeconds":  6,
                      "ctaLabel":  "Support via Razorpay",
                      "ctaUrl":  "https://razorpay.me/@ravikiranabyadarahalli",
-                     "corporateLabel":  "Corporate Sponsor (RV Anveshana)",
+                     "corporateLabel":  "Sponsor via RV Anveshana",
                      "corporateUrl":  "https://rvanveshana.com",
                      "items":  [
                                    {
                                        "name":  "RV Anveshana",
                                        "tier":  "platinum",
                                        "url":  "https://rvanveshana.com",
-                                       "logo":  "assets/sponsors/rvanveshana.svg",
+                                       "logo":  "https://rvanveshana.com/assets/logos/logo1.svg",
                                        "logoDark":  "",
+                                       "showName":  true,
                                        "tagline":  "Founding Sponsor — Open-Source Systems, Tooling \u0026 AI Research"
                                    }
                                ]
