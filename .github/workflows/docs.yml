@@ -5,6 +5,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional version track override (e.g. v0.1 or latest)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
@@ -43,14 +48,22 @@ jobs:
             (cd /tmp/kiranadoc-src && /tmp/kiranalang/zig-out/bin/kirana build src/main.krn -o /tmp/kiranadoc)
             chmod +x /tmp/kiranadoc
           fi
-      - name: Build Versioned Static Site (Latest indexed, vX.Y noindex)
+      - name: Build Versioned Static Site (Clean target track; preserve archived tracks)
+        env:
+          INPUT_VER: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          VER="${GITHUB_REF_NAME}"
-          if [ "$VER" = "main" ] || [ "$VER" = "master" ]; then
-            VER="latest"
+          RAW="${INPUT_VER:-${GITHUB_REF_NAME}}"
+          if [ "$RAW" = "main" ] || [ "$RAW" = "master" ] || [ -z "$RAW" ]; then
+            TRACK="latest"
+          else
+            TRACK=$(echo "$RAW" | sed -E 's/^(v[0-9]+\.[0-9]+)\..*$/\1/')
           fi
-          /tmp/kiranadoc --config kiranadoc.json --version "$VER" --out site
+          rm -rf "site/${TRACK}"
+          if [ "$TRACK" != "latest" ]; then
+            rm -rf site/latest
+          fi
+          /tmp/kiranadoc --config kiranadoc.json --version "$TRACK" --out site
       - name: Publish to gh-pages branch
         uses: peaceiris/actions-gh-pages@v4
         with:
