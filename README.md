@@ -71,7 +71,7 @@ clusters = cluster_temporal_graph([
 | Guide | Description |
 | :--- | :--- |
 | [Architecture & Algorithms](docs/architecture.md) | L2-normalized vector search, 4-band Hamming pigeonhole indexing, average-linkage burst clustering |
-| [Complete API Reference](docs/api-reference.md) | `VectorIndex`, `PhashIndex`, `cosine_sim`, `l2_distance`, `hamming_hex`, `cluster_temporal_graph` |
+| [Complete API Reference](https://rvanveshana.github.io/kiranavec/latest/api/kiranavec/) | `VectorIndex`, `PhashIndex`, `cosine_sim`, `l2_distance`, `hamming_hex`, `cluster_temporal_graph` |
 | [Use Cases & Advantages](docs/use-cases-and-advantages.md) | Local RAG, burst photo grouping, near-duplicate detection, zero-DLL AOT distribution |
 
 ---

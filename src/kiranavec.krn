@@ -1,36 +1,72 @@
 # kirana: language=en
-## Pure KiranaLang AOT vector similarity search, pHash indexing & temporal clustering.
+## kiranavec — Pure KiranaLang AOT Vector Similarity Search, pHash Indexing & Temporal Clustering.
 ##
-## Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
-## burst clustering with zero external dependencies.
+## Zero external native dependencies — compiles directly into standalone KiranaLang binaries.
+## Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component burst clustering.
 
 from kiranavec.vectors import l2_norm as _l2_norm, normalize_f32 as _normalize_f32, cosine_sim as _cosine_sim, l2_distance as _l2_distance, VectorIndex
 from kiranavec.phash import hamming_distance as _hamming_distance, hamming_hex as _hamming_hex, PhashIndex
 from kiranavec.clustering import cluster_temporal_graph as _cluster_temporal_graph
 
+## Computes the Euclidean (L2) magnitude of a numeric vector.
+## @param vec: List or `f32` buffer of numeric components.
+## @returns Non-negative L2 norm as `float`.
 def l2_norm(vec) -> float:
     return _l2_norm(vec)
 
+## Returns a unit-length (`||v|| = 1.0`) copy of `vec` for fast dot-product cosine similarity.
+## @param vec: Input vector.
+## @returns Normalized vector.
 def normalize_f32(vec):
     return _normalize_f32(vec)
 
+## Computes cosine similarity between two equal-length vectors in the range `[-1.0, 1.0]`.
+## @param a: First embedding vector.
+## @param b: Second embedding vector.
+## @returns Similarity score (`1.0` = identical direction, `0.0` = orthogonal).
+## @example
+## ```kirana
+## score = cosine_sim([1.0, 0.0], [0.9, 0.1])
+## ```
 def cosine_sim(a, b) -> float:
     return _cosine_sim(a, b)
 
+## Computes the Euclidean (L2) distance between two equal-length vectors.
+## @param a: First vector.
+## @param b: Second vector.
+## @returns Non-negative distance as `float`.
 def l2_distance(a, b) -> float:
     return _l2_distance(a, b)
 
+## Creates a new in-memory `VectorIndex` for Top-K cosine similarity queries.
+## @param dim: Fixed embedding dimension (e.g., `512` for CLIP ViT-B/32).
+## @returns Empty `VectorIndex` ready for `.add(id, vec)` and `.search(query, k)`.
 def create_vector_index(dim: int) -> VectorIndex:
     return VectorIndex(dim)
 
+## Computes the bitwise Hamming distance between two 64-bit integer hashes.
+## @param a: First 64-bit integer hash.
+## @param b: Second 64-bit integer hash.
+## @returns Number of differing bits (`0` to `64`).
 def hamming_distance(a: int, b: int) -> int:
     return _hamming_distance(a, b)
 
+## Computes the bitwise Hamming distance between two 16-character hexadecimal perceptual hashes (e.g., from `KiranaIMG.phash_hex()`).
+## @param a: First hex pHash string.
+## @param b: Second hex pHash string.
+## @returns Bit distance (`<= 8` typically indicates a near-duplicate photo).
 def hamming_hex(a: str, b: str) -> int:
     return _hamming_hex(a, b)
 
+## Creates a new `PhashIndex` for fast near-duplicate image lookup by Hamming threshold.
+## @returns Empty `PhashIndex`.
 def create_phash_index() -> PhashIndex:
     return PhashIndex()
 
+## Clusters burst items using both visual similarity and capture timestamp proximity.
+## @param items: List of item dicts containing `id`, `ts` (ms), and `vec` or `phash`.
+## @param sim_threshold: Minimum cosine similarity (`0.0`–`1.0`, default `0.84`) to link two items.
+## @param time_window_ms: Maximum capture time gap in milliseconds (default `15000.0`).
+## @returns List of clusters, each containing grouped item IDs.
 def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
     return _cluster_temporal_graph(items, sim_threshold, time_window_ms)
