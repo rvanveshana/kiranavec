@@ -29,9 +29,9 @@ Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>l2_norm</strong>(<span class="args">vec</span>) <span class="arr">-&gt;</span> <span class="ty">float</span></div>
 <div class="kdoc-summary"><p>Computes the Euclidean (L2) magnitude of a numeric vector.</p></div>
 <div class="kdoc-sec"><h4>Parameters</h4><div class="table-wrap"><table class="param-table"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody>
-<tr><td><code>vec</code></td><td>List or `f32` buffer of numeric components.</td></tr>
+<tr><td><code>vec</code></td><td>List or <code>f32</code> buffer of numeric components.</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Non-negative L2 norm as `float`.</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Non-negative L2 norm as <code>float</code>.</span></div>
 </section>
 <section class="api-card" id="fn-normalize_f32">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>normalize_f32</strong>(<span class="args">vec</span>)</div>
@@ -48,7 +48,7 @@ Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
 <tr><td><code>a</code></td><td>First embedding vector.</td></tr>
 <tr><td><code>b</code></td><td>Second embedding vector.</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Similarity score (`1.0` = identical direction, `0.0` = orthogonal).</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Similarity score (<code>1.0</code> = identical direction, <code>0.0</code> = orthogonal).</span></div>
 <div class="kdoc-sec"><h4>Example</h4><div class="code-wrap"><span class="code-lang">kirana</span><button class="copy-btn" onclick="copyCode(this)">Copy</button><pre><code class="language-kirana">score = cosine_sim([1.0, 0.0], [0.9, 0.1])</code></pre></div></div>
 </section>
 <section class="api-card" id="fn-l2_distance">
@@ -58,15 +58,15 @@ Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
 <tr><td><code>a</code></td><td>First vector.</td></tr>
 <tr><td><code>b</code></td><td>Second vector.</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Non-negative distance as `float`.</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Non-negative distance as <code>float</code>.</span></div>
 </section>
 <section class="api-card" id="fn-create_vector_index">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>create_vector_index</strong>(<span class="args">dim: int</span>) <span class="arr">-&gt;</span> <span class="ty">VectorIndex</span></div>
 <div class="kdoc-summary"><p>Creates a new in-memory <code>VectorIndex</code> for Top-K cosine similarity queries.</p></div>
 <div class="kdoc-sec"><h4>Parameters</h4><div class="table-wrap"><table class="param-table"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody>
-<tr><td><code>dim</code></td><td>Fixed embedding dimension (e.g., `512` for CLIP ViT-B/32).</td></tr>
+<tr><td><code>dim</code></td><td>Fixed embedding dimension (e.g., <code>512</code> for CLIP ViT-B/32).</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Empty `VectorIndex` ready for `.add(id, vec)` and `.search(query, k)`.</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Empty <code>VectorIndex</code> ready for <code>.add(id, vec)</code> and <code>.search(query, k)</code>.</span></div>
 </section>
 <section class="api-card" id="fn-hamming_distance">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>hamming_distance</strong>(<span class="args">a: int, b: int</span>) <span class="arr">-&gt;</span> <span class="ty">int</span></div>
@@ -75,7 +75,7 @@ Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
 <tr><td><code>a</code></td><td>First 64-bit integer hash.</td></tr>
 <tr><td><code>b</code></td><td>Second 64-bit integer hash.</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Number of differing bits (`0` to `64`).</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Number of differing bits (<code>0</code> to <code>64</code>).</span></div>
 </section>
 <section class="api-card" id="fn-hamming_hex">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>hamming_hex</strong>(<span class="args">a: str, b: str</span>) <span class="arr">-&gt;</span> <span class="ty">int</span></div>
@@ -84,20 +84,20 @@ Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component
 <tr><td><code>a</code></td><td>First hex pHash string.</td></tr>
 <tr><td><code>b</code></td><td>Second hex pHash string.</td></tr>
 </tbody></table></div></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Bit distance (`&lt;= 8` typically indicates a near-duplicate photo).</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Bit distance (<code>&lt;= 8</code> typically indicates a near-duplicate photo).</span></div>
 </section>
 <section class="api-card" id="fn-create_phash_index">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>create_phash_index</strong>(<span class="args"></span>) <span class="arr">-&gt;</span> <span class="ty">PhashIndex</span></div>
 <div class="kdoc-summary"><p>Creates a new <code>PhashIndex</code> for fast near-duplicate image lookup by Hamming threshold.</p></div>
-<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Empty `PhashIndex`.</span></div>
+<div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>Empty <code>PhashIndex</code>.</span></div>
 </section>
 <section class="api-card" id="fn-cluster_temporal_graph">
 <div class="sig"><span class="kind-pill kind-fn">FUNCTION</span> <span class="kw">def</span> <strong>cluster_temporal_graph</strong>(<span class="args">items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0</span>) <span class="arr">-&gt;</span> <span class="ty">list</span></div>
 <div class="kdoc-summary"><p>Clusters burst items using both visual similarity and capture timestamp proximity.</p></div>
 <div class="kdoc-sec"><h4>Parameters</h4><div class="table-wrap"><table class="param-table"><thead><tr><th>Parameter</th><th>Description</th></tr></thead><tbody>
-<tr><td><code>items</code></td><td>List of item dicts containing `id`, `ts` (ms), and `vec` or `phash`.</td></tr>
-<tr><td><code>sim_threshold</code></td><td>Minimum cosine similarity (`0.0`–`1.0`, default `0.84`) to link two items.</td></tr>
-<tr><td><code>time_window_ms</code></td><td>Maximum capture time gap in milliseconds (default `15000.0`).</td></tr>
+<tr><td><code>items</code></td><td>List of item dicts containing <code>id</code>, <code>ts</code> (ms), and <code>vec</code> or <code>phash</code>.</td></tr>
+<tr><td><code>sim_threshold</code></td><td>Minimum cosine similarity (<code>0.0</code>–<code>1.0</code>, default <code>0.84</code>) to link two items.</td></tr>
+<tr><td><code>time_window_ms</code></td><td>Maximum capture time gap in milliseconds (default <code>15000.0</code>).</td></tr>
 </tbody></table></div></div>
 <div class="kdoc-ret"><span class="ret-lbl">Returns</span> <span>List of clusters, each containing grouped item IDs.</span></div>
 </section><div class="pager"><a class="pager-card" href="../../api/kiranavec-phash/"><small>&larr; Previous</small><strong>kiranavec.phash</strong></a><div></div></div><footer>Built with <a href="https://rvanveshana.github.io/kiranadoc/" target="_blank" rel="noopener">KiranaDoc</a> &middot; Author: <strong>Ravikirana Byadarahalli</strong> &middot; Sponsored by <a href="https://rvanveshana.com" target="_blank" rel="noopener"><strong>RV Anveshana</strong></a> &middot; <a href="https://github.com/rvanveshana/kiranavec/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener">Contribute (Code, Fixes &amp; Docs)</a> &middot; Version v0.1</footer></main><nav class="toc" aria-label="On this page"><h3>On This Page</h3>
