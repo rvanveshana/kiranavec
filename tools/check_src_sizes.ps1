@@ -1,7 +1,7 @@
 $ErrorActionPreference = "Stop"
 $limit = 450
 $violations = @()
-$roots = @("bindings", "tests", "tools")
+$roots = @("src", "tests", "tools")
 foreach ($r in $roots) {
     if (-not (Test-Path $r)) { continue }
     Get-ChildItem -Path $r -Recurse -File | Where-Object { $_.Extension -in @(".krn", ".ps1") } | ForEach-Object {

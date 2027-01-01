@@ -1,56 +1,237 @@
 # kirana: language=en
-# tests/kiranavec_test.krn — Pure Kirana VM + AOT verification for VectorIndex, PhashIndex & Agglomerative Clustering.
+# tests/kiranavec_test.krn — Comprehensive verification for KiranaVec vectors, pHash & clustering.
 
-from kirana.buffers import alloc, set as buf_set
+from kirana.buffers import alloc, length as buf_len, get as buf_get, set as buf_set
+from kirana.math import sqrt
 from kiranavec import (
-    cosine_sim, create_vector_index, hamming_distance,
-    create_phash_index, cluster_temporal_graph
+    l2_norm, normalize_f32, cosine_sim, l2_distance,
+    VectorIndex, create_vector_index,
+    hamming_distance, hamming_hex, PhashIndex, create_phash_index,
+    cluster_temporal_graph
 )
 
 def check(cond, msg: str):
     if not cond:
         raise "kiranavec_test FAILED: " + msg
 
-def make_vec4(a: float, b: float, c: float, d: float):
-    v = alloc("f32", 4)
-    buf_set(v, 0, a)
-    buf_set(v, 1, b)
-    buf_set(v, 2, c)
-    buf_set(v, 3, d)
+def check_almost(actual: float, expected: float, eps: float, msg: str):
+    diff = actual - expected
+    if diff < 0.0:
+        diff = 0.0 - diff
+    if diff > eps:
+        raise "kiranavec_test FAILED: " + msg + " (got " + str(actual) + ", expected " + str(expected) + ")"
+
+def check_raises(fn_body, expected_substr: str, msg: str):
+    raised = false
+    err_txt = ""
+    try:
+        fn_body()
+    except e:
+        raised = true
+        err_txt = str(e)
+    if not raised:
+        raise "kiranavec_test FAILED: expected raise (" + msg + ")"
+    if expected_substr != "" and err_txt.find(expected_substr) < 0:
+        raise "kiranavec_test FAILED: " + msg + " (got '" + err_txt + "')"
+
+def make_vec(vals: list):
+    n = vals.length()
+    v = alloc("f32", n)
+    i = 0
+    while i < n:
+        buf_set(v, i, float(vals[i]))
+        i = i + 1
     return v
 
-v1 = make_vec4(1.0, 0.1, 0.0, 0.0)
-v2 = make_vec4(0.98, 0.2, 0.0, 0.0)
-v3 = make_vec4(0.0, 0.0, 1.0, 0.1)
+def test_vector_metrics():
+    v34 = make_vec([3.0, 4.0])
+    check_almost(l2_norm(v34), 5.0, 0.001, "l2_norm buffer 3-4-5")
+    check_almost(l2_norm([3.0, 4.0]), 5.0, 0.001, "l2_norm list 3-4-5")
+    check_almost(l2_norm([0.0, 0.0, 0.0]), 0.0, 0.0001, "l2_norm zero vector")
+    check_almost(l2_norm([]), 0.0, 0.0001, "l2_norm empty list")
+    check_almost(l2_norm(alloc("f32", 0)), 0.0, 0.0001, "l2_norm empty buffer")
 
-check(cosine_sim(v1, v2) > 0.98, "cosine similar")
-check(cosine_sim(v1, v3) < 0.05, "cosine orthogonal")
+    nan_val = sqrt(-1.0)
+    inf_val = 1e308 * 1e308
+    v_nan = make_vec([nan_val, 1.0])
+    v_inf = make_vec([inf_val, 1.0])
+    check_almost(l2_norm(v_nan), 0.0, 0.0001, "l2_norm NaN guard")
+    check_almost(l2_norm(v_inf), 0.0, 0.0001, "l2_norm Inf guard")
+    check_almost(l2_norm([nan_val, 2.0]), 0.0, 0.0001, "l2_norm list NaN guard")
 
-idx = create_vector_index(4)
-idx.add("bride_1", v1)
-idx.add("bride_2", v2)
-idx.add("cake_1", v3)
+    u34 = normalize_f32(v34)
+    check_almost(l2_norm(u34), 1.0, 0.001, "normalize_f32 unit length")
+    check_almost(buf_get(u34, 0), 0.6, 0.001, "normalize_f32 component 0")
+    check_almost(buf_get(u34, 1), 0.8, 0.001, "normalize_f32 component 1")
+    check_almost(buf_get(v34, 0), 3.0, 0.001, "normalize_f32 preserves input")
 
-hits = idx.search(make_vec4(1.0, 0.0, 0.0, 0.0), 2, 0.5)
-check(hits.length() == 2 and hits[0]["id"] == "bride_1", "top-K search")
+    u_list = normalize_f32([0.0, 5.0])
+    check_almost(buf_get(u_list, 1), 1.0, 0.001, "normalize_f32 accepts list")
+    u_zero = normalize_f32([0.0, 0.0])
+    check(buf_len(u_zero) == 2 and buf_get(u_zero, 0) == 0.0, "normalize_f32 zero vector")
+    u_empty = normalize_f32([])
+    check(buf_len(u_empty) == 0, "normalize_f32 empty vector")
+    u_nan = normalize_f32(v_nan)
+    check(buf_len(u_nan) == 2 and buf_get(u_nan, 0) == 0.0, "normalize_f32 NaN zero buffer")
 
-# pHash Hamming distance & duplicate grouping
-check(hamming_distance(255, 255) == 0, "hamming zero")
-check(hamming_distance(255, 252) == 2, "hamming 2")
-pi = create_phash_index()
-pi.add("p1", 1048575)
-pi.add("p2", 1048574)
-pi.add("p3", 999999999)
-groups = pi.find_duplicate_groups(4)
-check(groups.length() == 1 and groups[0].length() == 2, "phash groups")
+    v1 = make_vec([1.0, 0.1, 0.0, 0.0])
+    v2 = make_vec([0.98, 0.2, 0.0, 0.0])
+    v3 = make_vec([0.0, 0.0, 1.0, 0.1])
+    v_opp = make_vec([-1.0, -0.1, 0.0, 0.0])
 
-# Temporal-semantic agglomerative clustering
-clusters = cluster_temporal_graph([
-    {"id": "b1", "ts_ms": 1000, "camera": "R5", "vec": v1},
-    {"id": "b2", "ts_ms": 1200, "camera": "R5", "vec": v2},
-    {"id": "c1", "ts_ms": 1300, "camera": "R5", "vec": v3},
-    {"id": "b3_later", "ts_ms": 90000, "camera": "R5", "vec": v1}
-], 0.85, 10000.0)
-check(clusters.length() == 3, "expected 3 clusters, got " + str(clusters.length()))
+    check(cosine_sim(v1, v2) > 0.98, "cosine similar buffers")
+    check(cosine_sim(v1, v3) < 0.05, "cosine orthogonal buffers")
+    check_almost(cosine_sim(v1, v_opp), -1.0, 0.001, "cosine opposite vectors")
+    check_almost(cosine_sim([1.0, 0.0], [1.0, 0.0]), 1.0, 0.001, "cosine identical lists")
+    check(cosine_sim(v1, [0.98, 0.2, 0.0, 0.0]) > 0.98, "cosine mixed buffer and list")
+    check_almost(cosine_sim([0.0, 0.0], [1.0, 0.0]), 0.0, 0.0001, "cosine zero vector")
+    check_almost(cosine_sim([], []), 0.0, 0.0001, "cosine empty vectors")
+    check_almost(cosine_sim(v_nan, [1.0, 0.0]), 0.0, 0.0001, "cosine NaN guard")
+    check_raises(lambda: cosine_sim([1.0, 0.0], [1.0, 0.0, 0.0]), "ValueError", "cosine dim mismatch")
 
+    check_almost(l2_distance([0.0, 0.0], [3.0, 4.0]), 5.0, 0.001, "l2_distance 3-4-5")
+    check_almost(l2_distance(v1, v1), 0.0, 0.0001, "l2_distance identical")
+    check_almost(l2_distance([], []), 0.0, 0.0001, "l2_distance empty")
+    check_raises(lambda: l2_distance([1.0], [1.0, 2.0]), "ValueError", "l2_distance dim mismatch")
+
+def test_vector_index():
+    check_raises(lambda: VectorIndex(0), "ValueError", "VectorIndex dim=0 rejected")
+    check_raises(lambda: create_vector_index(-4), "ValueError", "VectorIndex dim<0 rejected")
+
+    idx = create_vector_index(4)
+    check(idx.count() == 0, "empty VectorIndex count")
+    check(idx.search([1.0, 0.0, 0.0, 0.0], 5).length() == 0, "empty VectorIndex search")
+
+    v1 = make_vec([1.0, 0.1, 0.0, 0.0])
+    v2 = make_vec([0.98, 0.2, 0.0, 0.0])
+    v3 = make_vec([0.0, 0.0, 1.0, 0.1])
+    idx.add("bride_1", v1).add("bride_2", v2).add("cake_1", v3).add("list_vec", [0.0, 1.0, 0.0, 0.0])
+    check(idx.count() == 4, "VectorIndex count after adds")
+
+    hits = idx.search(make_vec([1.0, 0.0, 0.0, 0.0]), 2, 0.5)
+    check(hits.length() == 2 and hits[0]["id"] == "bride_1" and hits[1]["id"] == "bride_2", "top-K search")
+    check(hits[0]["score"] >= hits[1]["score"], "top-K descending order")
+
+    list_hits = idx.search([0.0, 1.0, 0.0, 0.0], 1, 0.9)
+    check(list_hits.length() == 1 and list_hits[0]["id"] == "list_vec", "VectorIndex list query")
+    check(idx.search([0.0, 0.0, 0.0, 0.0], 5).length() == 0, "zero-norm query returns []")
+    nan_val = sqrt(-1.0)
+    check(idx.search([nan_val, 0.0, 0.0, 0.0], 5).length() == 0, "NaN query returns []")
+    check_raises(lambda: idx.add("bad", [1.0, 2.0]), "ValueError", "VectorIndex add dim mismatch")
+    check_raises(lambda: idx.search([1.0, 2.0], 5), "ValueError", "VectorIndex search dim mismatch")
+    check_raises(lambda: idx.search([1.0, 0.0, 0.0, 0.0], 0), "ValueError", "VectorIndex top_k=0")
+    check_raises(lambda: idx.search([1.0, 0.0, 0.0, 0.0], -1), "ValueError", "VectorIndex top_k<0")
+
+def test_phash():
+    check(hamming_distance(255, 255) == 0, "hamming_distance zero")
+    check(hamming_distance(255, 252) == 2, "hamming_distance 2")
+    check(hamming_distance(-1, 0) == 64, "hamming_distance full 64 bits (-1 vs 0)")
+    check(hamming_distance(-1, -2) == 1, "hamming_distance negative 1-bit diff")
+
+    check(hamming_hex("a1b2c3d4e5f60708", "A1B2C3D4E5F60708") == 0, "hamming_hex case-insensitive")
+    check(hamming_hex("a1b2c3d4e5f60708", "a1b2c3d4e5f60709") == 1, "hamming_hex 1-bit low diff")
+    check(hamming_hex("f123456789abcdef", "7123456789abcdef") == 1, "hamming_hex 1-bit MSB diff")
+    check(hamming_hex("0000000000000000", "ffffffffffffffff") == 64, "hamming_hex 64-bit diff")
+    check_raises(lambda: hamming_hex("abcd", "abcdef"), "ValueError", "hamming_hex length mismatch")
+    check_raises(lambda: hamming_hex("000000000000000z", "0000000000000000"), "ValueError", "rejects 'z'")
+    check_raises(lambda: hamming_hex("g123456789abcdef", "0123456789abcdef"), "ValueError", "rejects 'g'")
+
+    ph = create_phash_index()
+    ph.add("msb_a", "f123456789abcdef").add("msb_b", "7123456789abcdef")
+    ph.add("msb_c", "e123456789abcdef")
+    ph.add("low_int", 255)
+    ph.add("low_hex", "00000000000000fe")
+    check(ph.count() == 5, "PhashIndex count")
+
+    q_msb = ph.query_within("f123456789abcdef", 1)
+    check(q_msb.length() == 3, "64-bit MSB query_within finds exact + two 1-bit neighbors")
+    check(q_msb[0]["id"] == "msb_a" and q_msb[0]["distance"] == 0, "query_within closest first")
+
+    q_int = ph.query(255, 1)
+    check(q_int.length() == 2, "PhashIndex int query matches both int and hex")
+    q_hex_of_int = ph.query_within("00000000000000ff", 1)
+    check(q_hex_of_int.length() == 2, "PhashIndex hex query matches int entry")
+
+    check_raises(lambda: ph.add("bad_len", "abcd"), "ValueError", "PhashIndex rejects short hex")
+    check_raises(lambda: ph.add("bad_chr", "zzzzzzzzzzzzzzzz"), "ValueError", "PhashIndex rejects non-hex")
+    check_raises(lambda: ph.query("0000000000000000", -1), "ValueError", "PhashIndex negative max_dist")
+
+    pi_dup = PhashIndex()
+    pi_dup.add("d4_a", "0000000000000000")
+    pi_dup.add("d4_b", "0001000100010001")
+    pi_dup.add("d1_a", "aaaa1111bbbb2222")
+    pi_dup.add("d1_b", "aaaa1111bbbb2223")
+    pi_dup.add("solo", "5555aaaa5555aaaa")
+
+    g3 = pi_dup.find_duplicate_groups(3)
+    check(g3.length() == 1 and g3[0].length() == 2 and g3[0][0] == "d1_a", "find_duplicate_groups(3)")
+    g4 = pi_dup.find_duplicate_groups(4)
+    check(g4.length() == 2, "find_duplicate_groups(4) 8-band catches cross-4-band distance-4 pair")
+    g8 = pi_dup.find_duplicate_groups(8)
+    check(g8.length() == 2, "find_duplicate_groups(8) linear fallback")
+
+def test_clustering():
+    check(cluster_temporal_graph([]).length() == 0, "empty clustering returns []")
+
+    v1 = make_vec([1.0, 0.1, 0.0, 0.0])
+    v2 = make_vec([0.98, 0.2, 0.0, 0.0])
+    v3 = make_vec([0.0, 0.0, 1.0, 0.1])
+    clusters = cluster_temporal_graph([
+        {"id": "b1", "ts_ms": 1000, "camera": "R5", "vec": v1},
+        {"id": "b2", "ts_ms": 1200, "camera": "R5", "vec": v2},
+        {"id": "c1", "ts_ms": 1300, "camera": "R5", "vec": v3},
+        {"id": "b3_later", "ts_ms": 90000, "camera": "R5", "vec": v1}
+    ], 0.85, 10000.0)
+    check(clusters.length() == 3, "expected 3 clusters, got " + str(clusters.length()))
+
+    ts_clusters = cluster_temporal_graph([
+        {"id": "t1", "ts": 500, "vec": [1.0, 0.0]},
+        {"id": "t2", "ts": 700, "vec": [0.99, 0.1]}
+    ], 0.85, 5000.0)
+    check(ts_clusters.length() == 1 and ts_clusters[0].length() == 2, "ts fallback + list vec")
+
+    neg_clusters = cluster_temporal_graph([
+        {"id": "n1", "ts_ms": 1000, "vec": [1.0, 0.0]},
+        {"id": "n2", "ts_ms": 1100, "vec": [-0.8, 0.6]}
+    ], -0.85, 5000.0)
+    check(neg_clusters.length() == 1 and neg_clusters[0].length() == 2, "negative cosine not vetoed")
+
+    veto_clusters = cluster_temporal_graph([
+        {"id": "w1", "ts_ms": 1000, "vec": [1.0, 0.0]},
+        {"id": "w2", "ts_ms": 50000, "vec": [1.0, 0.0]}
+    ], -0.95, 5000.0)
+    check(veto_clusters.length() == 2, "out-of-window veto splits clusters")
+
+    burst40 = []
+    i = 0
+    while i < 40:
+        burst40.append({"id": "f_" + str(i), "ts_ms": 1000 + i * 100, "vec": [1.0, 0.05, 0.0, 0.0]})
+        i = i + 1
+    c40 = cluster_temporal_graph(burst40, 0.85, 10000.0)
+    check(c40.length() == 1 and c40[0].length() == 40, "40-frame burst stays in 1 cluster")
+
+    burst110 = []
+    i = 0
+    while i < 110:
+        burst110.append({"id": "h_" + str(i), "ts_ms": 1000 + i * 50, "vec": [0.95, 0.05, 0.0, 0.0]})
+        i = i + 1
+    c110 = cluster_temporal_graph(burst110, 0.85, 15000.0)
+    check(c110.length() == 1 and c110[0].length() == 110, "110-frame burst merges across chunk boundary")
+
+    check_raises(lambda: cluster_temporal_graph([{"ts_ms": 1, "vec": [1.0]}]), "ValueError", "missing id")
+    check_raises(lambda: cluster_temporal_graph([{"id": "a", "ts_ms": 1}]), "ValueError", "missing vec")
+    check_raises(lambda: cluster_temporal_graph([{"id": "a", "vec": [1.0]}]), "ValueError", "missing ts")
+    check_raises(
+        lambda: cluster_temporal_graph([
+            {"id": "a", "ts_ms": 1, "vec": [1.0, 0.0]},
+            {"id": "b", "ts_ms": 2, "vec": [1.0, 0.0, 0.0]}
+        ]),
+        "ValueError",
+        "clustering dim mismatch"
+    )
+
+test_vector_metrics()
+test_vector_index()
+test_phash()
+test_clustering()
 print("kiranavec_test: PASS")

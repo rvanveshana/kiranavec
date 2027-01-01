@@ -2,27 +2,105 @@
 ## kiranavec — Pure KiranaLang AOT Vector Similarity Search, pHash Indexing & Temporal Clustering.
 ##
 ## Zero external native dependencies — compiles directly into standalone KiranaLang binaries.
-## Provides L2/cosine metrics, `VectorIndex`, `PhashIndex`, and connected-component burst clustering.
+## Provides L2/cosine metrics, `VectorIndex`, 64-bit `PhashIndex`, and average-linkage clustering.
 
-from kiranavec.vectors import l2_norm as _l2_norm, normalize_f32 as _normalize_f32, cosine_sim as _cosine_sim, l2_distance as _l2_distance, VectorIndex
-from kiranavec.phash import hamming_distance as _hamming_distance, hamming_hex as _hamming_hex, PhashIndex
+from kiranavec.vectors import (
+    l2_norm as _l2_norm,
+    normalize_f32 as _normalize_f32,
+    cosine_sim as _cosine_sim,
+    l2_distance as _l2_distance,
+    VectorIndex as _VectorIndex
+)
+from kiranavec.phash import (
+    hamming_distance as _hamming_distance,
+    hamming_hex as _hamming_hex,
+    PhashIndex as _PhashIndex
+)
 from kiranavec.clustering import cluster_temporal_graph as _cluster_temporal_graph
 
-## Computes the Euclidean (L2) magnitude of a numeric vector.
-## @param vec: List or `f32` buffer of numeric components.
-## @returns Non-negative L2 norm as `float`.
+## In-memory flat vector index storing unit-normalized `f32` embeddings for top-K cosine search.
+class VectorIndex:
+    ## Initializes an empty `VectorIndex` for embeddings of fixed positive dimension `dim`.
+    ## @param dim: Fixed positive embedding dimension (e.g., `512`).
+    def __init__(dim: int):
+        self._inner = _VectorIndex(dim)
+        self.dim = self._inner.dim
+
+    ## Returns the number of vectors currently stored in the index.
+    ## @returns Indexed vector count as `int`.
+    def count() -> int:
+        return self._inner.count()
+
+    ## Validates dimension, L2-normalizes `vec`, and appends it under `item_id`.
+    ## @param item_id: Identifier associated with the vector.
+    ## @param vec: Input `f32` buffer or numeric `list` of length `self.dim`.
+    ## @returns This `VectorIndex` instance for method chaining.
+    def add(item_id: str, vec):
+        self._inner.add(item_id, vec)
+        return self
+
+    ## Finds up to `top_k` items with highest cosine similarity to `query_vec` above `min_score`.
+    ## @param query_vec: Query `f32` buffer or numeric `list` of length `self.dim`.
+    ## @param top_k: Maximum number of matches to return (must be `> 0`, default `10`).
+    ## @param min_score: Minimum inclusive cosine similarity threshold (default `-1.0`).
+    ## @returns List of match dicts sorted by descending `"score"`.
+    def search(query_vec, top_k: int = 10, min_score: float = -1.0) -> list:
+        return self._inner.search(query_vec, top_k, min_score)
+
+## In-memory 64-bit perceptual hash index using 4x4-char hex bands for VM/AOT parity.
+class PhashIndex:
+    ## Initializes an empty 64-bit `PhashIndex`.
+    def __init__():
+        self._inner = _PhashIndex()
+
+    ## Returns the number of perceptual hashes currently stored in the index.
+    ## @returns Indexed item count as `int`.
+    def count() -> int:
+        return self._inner.count()
+
+    ## Inserts an item ID and its 64-bit perceptual hash (16-char hex string or integer).
+    ## @param item_id: Unique identifier for the item.
+    ## @param h: 16-character hexadecimal hash string or 64-bit integer.
+    ## @returns This `PhashIndex` instance for method chaining.
+    def add(item_id: str, h):
+        self._inner.add(item_id, h)
+        return self
+
+    ## Finds all indexed items within `max_dist` Hamming distance of `h`.
+    ## @param h: Query 16-character hex hash string or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ## @returns List of match dicts sorted by ascending `"distance"`.
+    def query(h, max_dist: int = 8) -> list:
+        return self._inner.query(h, max_dist)
+
+    ## Finds all indexed items within `max_dist` Hamming distance of `hash_val`.
+    ## @param hash_val: Query 16-character hex hash string or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ## @returns List of match dicts sorted by ascending `"distance"`.
+    def query_within(hash_val, max_dist: int = 8) -> list:
+        return self._inner.query_within(hash_val, max_dist)
+
+    ## Groups indexed items whose perceptual hashes are within `max_dist` of a group seed.
+    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (default `6`).
+    ## @returns List of duplicate groups, each a list of item IDs of length `>= 2`.
+    def find_duplicate_groups(max_dist: int = 6) -> list:
+        return self._inner.find_duplicate_groups(max_dist)
+
+## Computes the Euclidean (L2) magnitude of a numeric vector buffer or list.
+## @param vec: `f32` buffer or numeric `list`.
+## @returns Non-negative finite L2 norm as `float`.
 def l2_norm(vec) -> float:
     return _l2_norm(vec)
 
-## Returns a unit-length (`||v|| = 1.0`) copy of `vec` for fast dot-product cosine similarity.
-## @param vec: Input vector.
-## @returns Normalized vector.
+## Returns a unit-length (`||v|| = 1.0`) `f32` copy of `vec` for fast dot-product similarity.
+## @param vec: Input `f32` buffer or numeric `list`.
+## @returns Normalized `f32` buffer.
 def normalize_f32(vec):
     return _normalize_f32(vec)
 
 ## Computes cosine similarity between two equal-length vectors in the range `[-1.0, 1.0]`.
-## @param a: First embedding vector.
-## @param b: Second embedding vector.
+## @param a: First embedding vector (`f32` buffer or numeric `list`).
+## @param b: Second embedding vector (`f32` buffer or numeric `list`).
 ## @returns Similarity score (`1.0` = identical direction, `0.0` = orthogonal).
 ## @example
 ## ```kirana
@@ -32,15 +110,15 @@ def cosine_sim(a, b) -> float:
     return _cosine_sim(a, b)
 
 ## Computes the Euclidean (L2) distance between two equal-length vectors.
-## @param a: First vector.
-## @param b: Second vector.
+## @param a: First vector (`f32` buffer or numeric `list`).
+## @param b: Second vector (`f32` buffer or numeric `list`).
 ## @returns Non-negative distance as `float`.
 def l2_distance(a, b) -> float:
     return _l2_distance(a, b)
 
 ## Creates a new in-memory `VectorIndex` for Top-K cosine similarity queries.
-## @param dim: Fixed embedding dimension (e.g., `512` for CLIP ViT-B/32).
-## @returns Empty `VectorIndex` ready for `.add(id, vec)` and `.search(query, k)`.
+## @param dim: Fixed positive embedding dimension (e.g., `512` for CLIP ViT-B/32).
+## @returns Empty `VectorIndex` ready for `.add(id, vec)` and `.search(query, top_k)`.
 def create_vector_index(dim: int) -> VectorIndex:
     return VectorIndex(dim)
 
@@ -51,22 +129,26 @@ def create_vector_index(dim: int) -> VectorIndex:
 def hamming_distance(a: int, b: int) -> int:
     return _hamming_distance(a, b)
 
-## Computes the bitwise Hamming distance between two 16-character hexadecimal perceptual hashes (e.g., from `KiranaIMG.phash_hex()`).
-## @param a: First hex pHash string.
-## @param b: Second hex pHash string.
+## Computes the bitwise Hamming distance between two equal-length hexadecimal perceptual hashes.
+## @param a: First hex pHash string (e.g., 16-char hash from `KiranaIMG.phash_hex()`).
+## @param b: Second hex pHash string of identical length.
 ## @returns Bit distance (`<= 8` typically indicates a near-duplicate photo).
 def hamming_hex(a: str, b: str) -> int:
     return _hamming_hex(a, b)
 
-## Creates a new `PhashIndex` for fast near-duplicate image lookup by Hamming threshold.
+## Creates a new 64-bit `PhashIndex` for fast near-duplicate image lookup by Hamming threshold.
 ## @returns Empty `PhashIndex`.
 def create_phash_index() -> PhashIndex:
     return PhashIndex()
 
 ## Clusters burst items using both visual similarity and capture timestamp proximity.
-## @param items: List of item dicts containing `id`, `ts` (ms), and `vec` or `phash`.
-## @param sim_threshold: Minimum cosine similarity (`0.0`–`1.0`, default `0.84`) to link two items.
+## @param items: List of item dicts with `"id"`, `"ts_ms"` (or `"ts"`), `"vec"`, and optional `"camera"`.
+## @param sim_threshold: Minimum average-linkage affinity (default `0.84`) to merge clusters.
 ## @param time_window_ms: Maximum capture time gap in milliseconds (default `15000.0`).
 ## @returns List of clusters, each containing grouped item IDs.
-def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
+def cluster_temporal_graph(
+    items: list,
+    sim_threshold: float = 0.84,
+    time_window_ms: float = 15000.0
+) -> list:
     return _cluster_temporal_graph(items, sim_threshold, time_window_ms)

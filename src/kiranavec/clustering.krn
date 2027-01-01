@@ -1,108 +1,263 @@
 # kirana: language=en
-## kiranavec.clustering — Fast O(N*W) temporal-semantic average-linkage burst clustering.
+## kiranavec.clustering — Temporal-semantic average-linkage burst clustering.
 ##
-## Partitions items by capture timestamp (`ts_ms`) into bounded temporal slices (eliminating
-## O(N^3) blowup on 1,000+ photo shoots), then runs exact average-linkage agglomerative
-## clustering inside each temporal slice.
+## Partitions chronologically sorted items strictly on temporal gaps exceeding `time_window_ms`,
+## runs upper-triangle incremental average-linkage clustering inside each burst segment, and
+## sub-partitions huge continuous segments with exact boundary-overlap merging.
 
-from kirana.buffers import dot
+from kirana.buffers import dot, length as buf_len
 from kiranavec.vectors import normalize_f32
 
 def _abs_f(x: float) -> float:
     return (0.0 - x) if x < 0.0 else x
 
-def _pair_affinity(a: dict, b: dict, vec_a, vec_b, time_window_ms: float) -> float:
-    dt = _abs_f(float(a["ts_ms"]) - float(b["ts_ms"]))
+def _extract_item(it, idx: int) -> dict:
+    if type(it) != "dict":
+        raise "ValueError: item at index " + str(idx) + " must be a dict, got " + type(it)
+    if not it.contains("id"):
+        raise "ValueError: item at index " + str(idx) + " missing required 'id' field"
+    if not it.contains("vec"):
+        raise "ValueError: item at index " + str(idx) + " missing required 'vec' field"
+    ts_val = 0.0
+    if it.contains("ts_ms"):
+        raw_ts = it["ts_ms"]
+        if type(raw_ts) != "int" and type(raw_ts) != "float":
+            raise "ValueError: item at index " + str(idx) + " has non-numeric 'ts_ms'"
+        ts_val = float(raw_ts)
+    elif it.contains("ts"):
+        raw_ts = it["ts"]
+        if type(raw_ts) != "int" and type(raw_ts) != "float":
+            raise "ValueError: item at index " + str(idx) + " has non-numeric 'ts'"
+        ts_val = float(raw_ts)
+    else:
+        raise "ValueError: item at index " + str(idx) + " missing required 'ts_ms' or 'ts' timestamp"
+    cam = ""
+    if it.contains("camera") and type(it["camera"]) == "str":
+        cam = it["camera"]
+    vec = normalize_f32(it["vec"])
+    return {"id": it["id"], "ts": ts_val, "cam": cam, "vec": vec, "dim": buf_len(vec)}
+
+def _pair_affinity(
+    ts_a: float,
+    ts_b: float,
+    cam_a: str,
+    cam_b: str,
+    vec_a,
+    vec_b,
+    time_window_ms: float
+) -> float:
+    dt = _abs_f(ts_a - ts_b)
     if time_window_ms > 0.0 and dt > time_window_ms:
-        return -1.0
-    sim = dot(vec_a, vec_b)
-    if a.contains("camera") and b.contains("camera") and a["camera"] != "" and b["camera"] != "":
-        if a["camera"] != b["camera"]:
-            sim = sim - 0.08
+        return -2.0
+    sim = float(dot(vec_a, vec_b))
+    if sim > 1.0:
+        sim = 1.0
+    elif sim < -1.0:
+        sim = -1.0
+    if cam_a != "" and cam_b != "" and cam_a != cam_b:
+        sim = sim - 0.08
     if time_window_ms > 0.0:
         time_bonus = (1.0 - (dt / time_window_ms)) * 0.05
         sim = sim + time_bonus
     return sim
 
-def _cluster_avg_sim(c1: list, c2: list, sim_mat: list, m: int) -> float:
-    total = 0.0
-    pairs = 0
-    for i in c1:
-        for j in c2:
-            s = sim_mat[i * m + j]
-            if s < -0.5:
-                return -1.0
-            total = total + s
-            pairs = pairs + 1
-    if pairs == 0:
-        return -1.0
-    return total / float(pairs)
+def _merge_cluster_groups(
+    groups: list,
+    ts_list: list,
+    cams: list,
+    vecs: list,
+    sim_threshold: float,
+    time_window_ms: float
+) -> list:
+    k = groups.length()
+    if k <= 1:
+        return groups
 
-def _cluster_slice(items: list, vecs: list, idxs: list, sim_threshold: float, time_window_ms: float, out: list):
-    m = idxs.length()
-    if m == 0:
-        return none
-    if m == 1:
-        out.append([items[idxs[0]]["id"]])
-        return none
+    # Allocate upper-triangle incremental average-linkage tables (sum & veto flags)
+    total_cells = k * k
+    sum_mat = []
+    veto_mat = []
+    idx = 0
+    while idx < total_cells:
+        sum_mat.append(0.0)
+        veto_mat.append(false)
+        idx = idx + 1
 
-    sim_mat = []
-    i = 0
-    while i < m:
-        ii = idxs[i]
-        j = 0
-        while j < m:
-            if i == j:
-                sim_mat.append(1.0)
-            else:
-                jj = idxs[j]
-                sim_mat.append(_pair_affinity(items[ii], items[jj], vecs[ii], vecs[jj], time_window_ms))
-            j = j + 1
-        i = i + 1
-
+    sizes = []
+    active = []
     clusters = []
-    i = 0
-    while i < m:
-        clusters.append([i])
-        i = i + 1
+    a = 0
+    while a < k:
+        grp = groups[a]
+        members = []
+        for item_i in grp:
+            members.append(item_i)
+        clusters.append(members)
+        sizes.append(members.length())
+        active.append(true)
+        a = a + 1
 
-    while clusters.length() > 1:
+    # Compute upper triangle (a < b) once
+    a = 0
+    while a < k:
+        ga = clusters[a]
+        b = a + 1
+        while b < k:
+            gb = clusters[b]
+            pair_sum = 0.0
+            vetoed = false
+            for u in ga:
+                if vetoed:
+                    break
+                for v in gb:
+                    s = _pair_affinity(
+                        ts_list[u], ts_list[v], cams[u], cams[v],
+                        vecs[u], vecs[v], time_window_ms
+                    )
+                    if s < -1.5:
+                        vetoed = true
+                        break
+                    pair_sum = pair_sum + s
+            cell_ab = a * k + b
+            cell_ba = b * k + a
+            veto_mat[cell_ab] = vetoed
+            veto_mat[cell_ba] = vetoed
+            sum_mat[cell_ab] = pair_sum
+            sum_mat[cell_ba] = pair_sum
+            b = b + 1
+        a = a + 1
+
+    active_count = k
+    while active_count > 1:
         best_a = -1
         best_b = -1
         best_sim = sim_threshold
         a = 0
-        while a < clusters.length():
+        while a < k:
+            if not active[a]:
+                a = a + 1
+                continue
+            sa = sizes[a]
+            row = a * k
             b = a + 1
-            while b < clusters.length():
-                s = _cluster_avg_sim(clusters[a], clusters[b], sim_mat, m)
-                if s >= best_sim:
-                    best_sim = s
-                    best_a = a
-                    best_b = b
+            while b < k:
+                if active[b] and not veto_mat[row + b]:
+                    avg = sum_mat[row + b] / float(sa * sizes[b])
+                    if avg >= best_sim:
+                        best_sim = avg
+                        best_a = a
+                        best_b = b
                 b = b + 1
             a = a + 1
         if best_a < 0:
             break
-        for loc in clusters[best_b]:
-            clusters[best_a].append(loc)
-        next_c = []
-        k = 0
-        while k < clusters.length():
-            if k != best_b:
-                next_c.append(clusters[k])
-            k = k + 1
-        clusters = next_c
+        # Incremental Lance-Williams UPGMA update: O(k) per merge
+        row_a = best_a * k
+        row_b = best_b * k
+        c = 0
+        while c < k:
+            if active[c] and c != best_a and c != best_b:
+                v_ac = veto_mat[row_a + c] or veto_mat[row_b + c]
+                veto_mat[row_a + c] = v_ac
+                veto_mat[c * k + best_a] = v_ac
+                if not v_ac:
+                    new_sum = sum_mat[row_a + c] + sum_mat[row_b + c]
+                    sum_mat[row_a + c] = new_sum
+                    sum_mat[c * k + best_a] = new_sum
+            c = c + 1
+        for item_i in clusters[best_b]:
+            clusters[best_a].append(item_i)
+        sizes[best_a] = sizes[best_a] + sizes[best_b]
+        active[best_b] = false
+        active_count = active_count - 1
 
-    for cl in clusters:
-        ids = []
-        for loc in cl:
-            ids.append(items[idxs[loc]]["id"])
-        out.append(ids)
-    return none
+    merged_out = []
+    a = 0
+    while a < k:
+        if active[a]:
+            merged_out.append(clusters[a])
+        a = a + 1
+    return merged_out
 
-def _sort_indices_by_ts(items: list) -> list:
-    # Iterative O(N log N) bottom-up merge sort on timestamps
-    n = items.length()
+def _cluster_slice(
+    idxs: list,
+    ts_list: list,
+    cams: list,
+    vecs: list,
+    sim_threshold: float,
+    time_window_ms: float
+) -> list:
+    m = idxs.length()
+    if m == 0:
+        return []
+    if m == 1:
+        return [[idxs[0]]]
+    init_groups = []
+    i = 0
+    while i < m:
+        init_groups.append([idxs[i]])
+        i = i + 1
+    return _merge_cluster_groups(
+        init_groups, ts_list, cams, vecs, sim_threshold, time_window_ms
+    )
+
+def _cluster_segment(
+    seg: list,
+    ts_list: list,
+    cams: list,
+    vecs: list,
+    sim_threshold: float,
+    time_window_ms: float
+) -> list:
+    m = seg.length()
+    max_chunk = 96
+    if m <= max_chunk:
+        return _cluster_slice(seg, ts_list, cams, vecs, sim_threshold, time_window_ms)
+
+    # Sub-partition huge continuous bursts and merge across overlapping boundaries
+    finished = []
+    active_clusters = []
+    start = 0
+    while start < m:
+        end = start + max_chunk
+        if end > m:
+            end = m
+        chunk = []
+        j = start
+        while j < end:
+            chunk.append(seg[j])
+            j = j + 1
+        chunk_min_ts = ts_list[chunk[0]]
+        chunk_clusters = _cluster_slice(
+            chunk, ts_list, cams, vecs, sim_threshold, time_window_ms
+        )
+        # Finalize active clusters that are completely outside the new chunk's time window
+        carry = []
+        for cl in active_clusters:
+            if time_window_ms > 0.0:
+                cl_max_ts = ts_list[cl[0]]
+                for item_i in cl:
+                    if ts_list[item_i] > cl_max_ts:
+                        cl_max_ts = ts_list[item_i]
+                if (chunk_min_ts - cl_max_ts) > time_window_ms:
+                    finished.append(cl)
+                else:
+                    carry.append(cl)
+            else:
+                carry.append(cl)
+        for cl in chunk_clusters:
+            carry.append(cl)
+        active_clusters = _merge_cluster_groups(
+            carry, ts_list, cams, vecs, sim_threshold, time_window_ms
+        )
+        start = end
+
+    for cl in active_clusters:
+        finished.append(cl)
+    return finished
+
+def _sort_indices_by_ts(ts_list: list) -> list:
+    n = ts_list.length()
     order = []
     i = 0
     while i < n:
@@ -122,7 +277,7 @@ def _sort_indices_by_ts(items: list) -> list:
             a = left
             b = mid
             while a < mid and b < right:
-                if float(items[order[a]]["ts_ms"]) <= float(items[order[b]]["ts_ms"]):
+                if ts_list[order[a]] <= ts_list[order[b]]:
                     merged.append(order[a])
                     a = a + 1
                 else:
@@ -139,37 +294,75 @@ def _sort_indices_by_ts(items: list) -> list:
         width = width * 2
     return order
 
-## Clusters items into burst groups using capture timestamp proximity and L2-normalized vector similarity.
-## Sorts items by `ts_ms`, splits them into bounded slices (max 28 items or whenever a gap exceeds `time_window_ms`),
-## and merges clusters via exact average-linkage affinity (with a small same-time bonus and cross-camera penalty).
-## @param items: List of item dicts, each containing `"id"`, `"ts_ms"` (timestamp in ms), `"vec"` (`f32` embedding buffer), and optional `"camera"` string.
-## @param sim_threshold: Minimum average-linkage affinity required to merge two clusters (default `0.84`).
-## @param time_window_ms: Maximum capture time gap in milliseconds for items to be linked; `<= 0.0` disables the time cutoff (default `15000.0`).
+## Clusters items into burst groups using capture timestamp proximity and L2-normalized vectors.
+## Sorts items chronologically, splits strictly on temporal gaps exceeding `time_window_ms`,
+## and runs incremental average-linkage agglomerative clustering (with boundary-overlap merging
+## for huge continuous bursts).
+## @param items: List of item dicts containing `"id"`, `"vec"` (`f32` buffer or numeric `list`),
+##   `"ts_ms"` (or `"ts"`) timestamp in ms, and optional `"camera"` string.
+## @param sim_threshold: Minimum average-linkage affinity required to merge clusters (default `0.84`).
+## @param time_window_ms: Max capture time gap in ms; `<= 0.0` disables time cutoff (default `15000.0`).
 ## @returns List of clusters, where each cluster is a list of grouped item `"id"` values.
-def cluster_temporal_graph(items: list, sim_threshold: float = 0.84, time_window_ms: float = 15000.0) -> list:
+## @raises ValueError: If `items` is not a list, required fields are missing, or vector dims differ.
+def cluster_temporal_graph(
+    items: list,
+    sim_threshold: float = 0.84,
+    time_window_ms: float = 15000.0
+) -> list:
+    if type(items) != "list":
+        raise "ValueError: items must be a list, got " + type(items)
     n = items.length()
     if n == 0:
         return []
+    thr = float(sim_threshold)
+    win = float(time_window_ms)
+
+    ids = []
+    ts_list = []
+    cams = []
     vecs = []
-    for it in items:
-        vecs.append(normalize_f32(it["vec"]))
+    expected_dim = -1
+    i = 0
+    while i < n:
+        rec = _extract_item(items[i], i)
+        d = rec["dim"]
+        if expected_dim < 0:
+            expected_dim = d
+        elif d != expected_dim:
+            msg = "ValueError: item vector dimension mismatch at index " + str(i)
+            raise msg + " (" + str(d) + " != " + str(expected_dim) + ")"
+        ids.append(rec["id"])
+        ts_list.append(rec["ts"])
+        cams.append(rec["cam"])
+        vecs.append(rec["vec"])
+        i = i + 1
 
-    order = _sort_indices_by_ts(items)
-    out = []
-    max_slice = 28
+    order = _sort_indices_by_ts(ts_list)
+    raw_clusters = []
 
-    cur_slice = [order[0]]
+    cur_seg = [order[0]]
     i = 1
     while i < n:
-        prev_ts = float(items[order[i - 1]]["ts_ms"])
-        cur_ts = float(items[order[i]]["ts_ms"])
-        gap_exceeded = (time_window_ms > 0.0) and ((cur_ts - prev_ts) > time_window_ms)
-        if gap_exceeded or cur_slice.length() >= max_slice:
-            _cluster_slice(items, vecs, cur_slice, sim_threshold, time_window_ms, out)
-            cur_slice = [order[i]]
+        prev_ts = ts_list[order[i - 1]]
+        cur_ts = ts_list[order[i]]
+        gap_exceeded = (win > 0.0) and ((cur_ts - prev_ts) > win)
+        if gap_exceeded:
+            seg_cls = _cluster_segment(cur_seg, ts_list, cams, vecs, thr, win)
+            for cl in seg_cls:
+                raw_clusters.append(cl)
+            cur_seg = [order[i]]
         else:
-            cur_slice.append(order[i])
+            cur_seg.append(order[i])
         i = i + 1
-    if cur_slice.length() > 0:
-        _cluster_slice(items, vecs, cur_slice, sim_threshold, time_window_ms, out)
+    if cur_seg.length() > 0:
+        seg_cls = _cluster_segment(cur_seg, ts_list, cams, vecs, thr, win)
+        for cl in seg_cls:
+            raw_clusters.append(cl)
+
+    out = []
+    for cl in raw_clusters:
+        cl_ids = []
+        for item_i in cl:
+            cl_ids.append(ids[item_i])
+        out.append(cl_ids)
     return out

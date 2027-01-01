@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-and-lint:
+    name: Test & Lint (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+            ext: ""
+          - os: windows-latest
+            target: windows-x86_64
+            ext: ".exe"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: Install KiranaLang toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _kirana_bin
+          if [ "${{ matrix.os }}" = "windows-latest" ]; then
+            URL="https://github.com/rvanveshana/kiranalang/releases/latest/download/kirana-${{ matrix.target }}.zip"
+            if curl -fsSL "$URL" -o _kirana_pkg.zip; then
+              pwsh -NoProfile -Command "Expand-Archive -Path _kirana_pkg.zip -DestinationPath _kirana_bin -Force"
+            else
+              git clone --depth 1 https://github.com/rvanveshana/kiranalang.git _kiranalang
+              (cd _kiranalang && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
+              cp _kiranalang/zig-out/bin/kirana.exe _kirana_bin/
+              cp -r _kiranalang/lib _kirana_bin/
+            fi
+          else
+            URL="https://github.com/rvanveshana/kiranalang/releases/latest/download/kirana-${{ matrix.target }}.tar.gz"
+            if curl -fsSL "$URL" -o _kirana_pkg.tar.gz; then
+              tar -xzf _kirana_pkg.tar.gz -C _kirana_bin
+            else
+              git clone --depth 1 https://github.com/rvanveshana/kiranalang.git _kiranalang
+              (cd _kiranalang && zig build -Doptimize=ReleaseSafe -Dcpu=baseline)
+              cp _kiranalang/zig-out/bin/kirana _kirana_bin/
+              cp -r _kiranalang/lib _kirana_bin/
+            fi
+          fi
+      - name: Run KiranaVec Unit Tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./_kirana_bin/kirana${{ matrix.ext }} test
+      - name: Run KiranaLint KEP-001/002 Strict Check
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/rvanveshana/kiranalint.git _kiranalint
+          ./_kirana_bin/kirana${{ matrix.ext }} run _kiranalint/src/main.krn -- --kdoc --strict src
+      - name: Verify Source File Size Budget (<= 450 lines)
+        shell: pwsh
+        run: |
+          ./tools/check_src_sizes.ps1
