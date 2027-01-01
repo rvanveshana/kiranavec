@@ -2,7 +2,8 @@
 ## kiranavec — Pure KiranaLang AOT Vector Similarity Search, pHash Indexing & Temporal Clustering.
 ##
 ## Zero external native dependencies — compiles directly into standalone KiranaLang binaries.
-## Provides L2/cosine metrics, `VectorIndex`, 64-bit `PhashIndex`, and average-linkage clustering.
+## Re-exports L2/cosine metrics, `VectorIndex`, 64-bit `PhashIndex`, and average-linkage
+## temporal clustering (`cluster_temporal_graph`) from the `kiranavec.*` submodules.
 
 from kiranavec.vectors import (
     l2_norm as _l2_norm,
@@ -18,134 +19,638 @@ from kiranavec.phash import (
 )
 from kiranavec.clustering import cluster_temporal_graph as _cluster_temporal_graph
 
-## In-memory flat vector index storing unit-normalized `f32` embeddings for top-K cosine search.
+## In-memory flat vector index storing unit-normalized `f32` embeddings for exact top-K cosine search.
+##
+## Public facade over `kiranavec.vectors.VectorIndex`. Every added vector is validated against
+## `self.dim` and normalized once into a contiguous `f32` buffer (`4 * dim` bytes per item).
+## Queries execute exact dot-product cosine scoring with in-place partial selection sort
+## (`O(N * D + M * K)`), providing 100% exact recall without external native libraries.
+##
+## @note Append-only in-memory index; persist raw or unit vectors in KiranaDB to reload across runs.
+## @see create_vector_index, cosine_sim, normalize_f32
+## @example Building an index and retrieving top-K matches
+## ```kirana
+## from kiranavec import VectorIndex
+##
+## idx = VectorIndex(4)
+## idx.add("a", [1.0, 0.1, 0.0, 0.0]).add("b", [0.0, 0.0, 1.0, 0.1])
+## hits = idx.search([1.0, 0.0, 0.0, 0.0], top_k=1, min_score=0.5)
+## ```
+## @example Querying with pre-allocated f32 buffers
+## ```kirana
+## from kirana.buffers import alloc, set as buf_set
+## from kiranavec import VectorIndex
+##
+## q = alloc("f32", 2)
+## buf_set(q, 0, 1.0)
+## idx = VectorIndex(2).add("x", q)
+## hits = idx.search(q, top_k=5)
+## ```
 class VectorIndex:
     ## Initializes an empty `VectorIndex` for embeddings of fixed positive dimension `dim`.
-    ## @param dim: Fixed positive embedding dimension (e.g., `512`).
+    ##
+    ## Stores `self.dim` and enforces matching dimensionality on every `.add()` and `.search()`.
+    ##
+    ## @param dim: Fixed positive embedding dimension (must be an `int > 0`, e.g., `512`).
+    ## @raises ValueError: If `dim` is not an integer or `dim <= 0`.
+    ## @see create_vector_index
+    ## @example Creating a 384-dim sentence-embedding index
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(384)
+    ## print(idx.dim, idx.count())
+    ## ```
+    ## @example Rejecting non-positive dimensions
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## try:
+    ##     VectorIndex(-4)
+    ## except err:
+    ##     print(err)
+    ## ```
     def __init__(dim: int):
         self._inner = _VectorIndex(dim)
         self.dim = self._inner.dim
 
-    ## Returns the number of vectors currently stored in the index.
-    ## @returns Indexed vector count as `int`.
+    ## Returns the number of vectors currently stored in the index in `O(1)` time.
+    ##
+    ## @returns Indexed vector count as a non-negative `int`.
+    ## @see VectorIndex.add
+    ## @example Checking index count after chained inserts
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(2).add("a", [1.0, 0.0]).add("b", [0.0, 1.0])
+    ## print(idx.count())  # 2
+    ## ```
+    ## @example Checking an empty index before querying
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(4)
+    ## assert idx.count() == 0
+    ## ```
     def count() -> int:
         return self._inner.count()
 
     ## Validates dimension, L2-normalizes `vec`, and appends it under `item_id`.
+    ##
+    ## Accepts contiguous `f32` buffers (zero-copy validation) or numeric `list` inputs of length
+    ## `self.dim`. Stores a unit-normalized `f32` copy without mutating `vec`. Zero-norm or
+    ## non-finite vectors are stored as zero-filled `f32` buffers.
+    ##
     ## @param item_id: Identifier associated with the vector.
     ## @param vec: Input `f32` buffer or numeric `list` of length `self.dim`.
-    ## @returns This `VectorIndex` instance for method chaining.
+    ## @returns This `VectorIndex` instance (`self`) for method chaining.
+    ## @raises ValueError: If `vec` has wrong type, non-numeric elements, or length `!= self.dim`.
+    ## @see VectorIndex.search, normalize_f32
+    ## @example Adding embeddings with fluent chaining
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(3).add("doc_1", [1.0, 0.0, 0.0]).add("doc_2", [0.6, 0.8, 0.0])
+    ## ```
+    ## @example Handling a dimension mismatch error on add
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(4)
+    ## try:
+    ##     idx.add("bad", [1.0, 2.0])
+    ## except err:
+    ##     print(err)
+    ## ```
     def add(item_id: str, vec):
         self._inner.add(item_id, vec)
         return self
 
     ## Finds up to `top_k` items with highest cosine similarity to `query_vec` above `min_score`.
+    ##
+    ## Normalizes `query_vec` once, evaluates exact dot-product similarity across all indexed
+    ## vectors, clamps finite scores to `[-1.0, 1.0]`, filters by `score >= min_score`, and
+    ## selects the top `top_k` items via in-place partial selection sort. Returns `[]` on an
+    ## empty index or a zero-norm/`NaN`/`Inf` query.
+    ##
     ## @param query_vec: Query `f32` buffer or numeric `list` of length `self.dim`.
-    ## @param top_k: Maximum number of matches to return (must be `> 0`, default `10`).
+    ## @param top_k: Maximum number of matches to return (must be `int > 0`, default `10`).
     ## @param min_score: Minimum inclusive cosine similarity threshold (default `-1.0`).
-    ## @returns List of match dicts sorted by descending `"score"`.
+    ## @returns List of match dicts sorted by descending `"score"`, each with `"id"` and `"score"`.
+    ## @raises ValueError: If `top_k <= 0`, `top_k` is not an `int`, or `query_vec` has wrong dim/type.
+    ## @see VectorIndex.add, cosine_sim
+    ## @example Retrieving the top-2 semantic matches above 0.5 cosine similarity
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(2).add("a", [1.0, 0.0]).add("b", [0.9, 0.4]).add("c", [0.0, 1.0])
+    ## hits = idx.search([1.0, 0.1], top_k=2, min_score=0.5)
+    ## ```
+    ## @example Safe empty result on zero-norm query
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(2).add("a", [1.0, 0.0])
+    ## hits = idx.search([0.0, 0.0], top_k=5)  # []
+    ## ```
+    ## @example Catching an invalid top_k parameter
+    ## ```kirana
+    ## from kiranavec import VectorIndex
+    ##
+    ## idx = VectorIndex(2).add("a", [1.0, 0.0])
+    ## try:
+    ##     idx.search([1.0, 0.0], top_k=0)
+    ## except err:
+    ##     print(err)
+    ## ```
     def search(query_vec, top_k: int = 10, min_score: float = -1.0) -> list:
         return self._inner.search(query_vec, top_k, min_score)
 
 ## In-memory 64-bit perceptual hash index using 4x4-char hex bands for VM/AOT parity.
+##
+## Public facade over `kiranavec.phash.PhashIndex`. Canonicalizes every inserted hash into a
+## 16-character lowercase hex string (`0-9a-f`) so 64-bit hashes behave identically across VM
+## and Native AOT builds. Uses 4-band pigeonhole acceleration (`max_dist <= 3`) for queries,
+## and 4-band (`<= 3`) or 8-band (`4..7`) candidate tables for `find_duplicate_groups`.
+##
+## @see create_phash_index, hamming_hex, hamming_distance
+## @example Indexing 64-bit pHashes and querying near-duplicates
+## ```kirana
+## from kiranavec import PhashIndex
+##
+## ph = PhashIndex()
+## ph.add("p1", "a1b2c3d4e5f60708").add("p2", "a1b2c3d4e5f60709")
+## hits = ph.query_within("a1b2c3d4e5f60708", max_dist=3)
+## ```
+## @example Finding duplicate groups across a media catalog
+## ```kirana
+## from kiranavec import PhashIndex
+##
+## ph = PhashIndex()
+## ph.add("a", "0000000000000000").add("b", "0001000100010001")
+## groups = ph.find_duplicate_groups(max_dist=4)
+## ```
 class PhashIndex:
-    ## Initializes an empty 64-bit `PhashIndex`.
+    ## Initializes an empty 64-bit `PhashIndex` with four 16-bit (4-char hex) band tables.
+    ##
+    ## @see create_phash_index
+    ## @example Creating a new PhashIndex
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex()
+    ## print(ph.count())
+    ## ```
+    ## @example Creating and populating in one expression
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("seed", "f123456789abcdef")
+    ## ```
     def __init__():
         self._inner = _PhashIndex()
 
-    ## Returns the number of perceptual hashes currently stored in the index.
-    ## @returns Indexed item count as `int`.
+    ## Returns the number of perceptual hashes currently stored in the index in `O(1)` time.
+    ##
+    ## @returns Indexed item count as a non-negative `int`.
+    ## @see PhashIndex.add
+    ## @example Checking index size after loading hashes
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("p1", "a1b2c3d4e5f60708")
+    ## print(ph.count())  # 1
+    ## ```
+    ## @example Verifying an empty index starts at zero
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## assert PhashIndex().count() == 0
+    ## ```
     def count() -> int:
         return self._inner.count()
 
     ## Inserts an item ID and its 64-bit perceptual hash (16-char hex string or integer).
-    ## @param item_id: Unique identifier for the item.
-    ## @param h: 16-character hexadecimal hash string or 64-bit integer.
-    ## @returns This `PhashIndex` instance for method chaining.
+    ##
+    ## Canonicalizes `h` into a 16-character lowercase hex string and indexes all four 16-bit
+    ## bands (`h[0:4]`, `h[4:8]`, `h[8:12]`, `h[12:16]`) in `O(1)` average time.
+    ##
+    ## @param item_id: Identifier for the indexed item.
+    ## @param h: 16-character hexadecimal hash string (case-insensitive) or 64-bit integer.
+    ## @returns This `PhashIndex` instance (`self`) for method chaining.
+    ## @raises ValueError: If `h` is neither a valid 16-char hex string nor an `int`.
+    ## @see PhashIndex.query, PhashIndex.query_within
+    ## @example Adding both hex strings and 64-bit integers
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("hex_1", "00000000000000fe").add("int_1", 255)
+    ## ```
+    ## @example Handling malformed hash strings
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex()
+    ## try:
+    ##     ph.add("bad", "zzzzzzzzzzzzzzzz")
+    ## except err:
+    ##     print(err)
+    ## ```
     def add(item_id: str, h):
         self._inner.add(item_id, h)
         return self
 
     ## Finds all indexed items within `max_dist` Hamming distance of `h`.
-    ## @param h: Query 16-character hex hash string or 64-bit integer.
-    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
-    ## @returns List of match dicts sorted by ascending `"distance"`.
+    ##
+    ## Uses 4-band pigeonhole lookup when `max_dist <= 3` and exact full scan when `max_dist >= 4`,
+    ## returning exact matches sorted by ascending `"distance"`.
+    ##
+    ## @param h: Query 16-character hex hash string (case-insensitive) or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (`>= 0`, default `8`).
+    ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
+    ## @raises ValueError: If `h` is invalid or `max_dist < 0`.
+    ## @see PhashIndex.query_within, PhashIndex.find_duplicate_groups
+    ## @example Running a 4-band fast query for exact or 1-bit matches
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("p1", "f123456789abcdef").add("p2", "7123456789abcdef")
+    ## hits = ph.query("f123456789abcdef", max_dist=1)
+    ## ```
+    ## @example Querying by integer hash across mixed entries
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("i1", 255).add("h1", "00000000000000fe")
+    ## hits = ph.query(255, max_dist=1)
+    ## ```
+    ## @example Catching a negative max_dist error
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## try:
+    ##     PhashIndex().query("0000000000000000", max_dist=-1)
+    ## except err:
+    ##     print(err)
+    ## ```
     def query(h, max_dist: int = 8) -> list:
         return self._inner.query(h, max_dist)
 
     ## Finds all indexed items within `max_dist` Hamming distance of `hash_val`.
-    ## @param hash_val: Query 16-character hex hash string or 64-bit integer.
-    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
-    ## @returns List of match dicts sorted by ascending `"distance"`.
+    ##
+    ## Alias for `PhashIndex.query(hash_val, max_dist)` with identical validation, 4-band
+    ## pigeonhole acceleration (`max_dist <= 3`), and ascending `"distance"` sorting.
+    ##
+    ## @param hash_val: Query 16-character hex hash string (case-insensitive) or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (`>= 0`, default `8`).
+    ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
+    ## @raises ValueError: If `hash_val` is invalid or `max_dist < 0`.
+    ## @see PhashIndex.query
+    ## @example Checking incoming uploads against an existing catalog
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("orig", "a1b2c3d4e5f60708")
+    ## matches = ph.query_within("a1b2c3d4e5f60709", max_dist=3)
+    ## ```
+    ## @example Running a wider tolerance scan for cropped variants
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("orig", "0000000000000000").add("edit", "0001000100010001")
+    ## matches = ph.query_within("0000000000000000", max_dist=6)
+    ## ```
     def query_within(hash_val, max_dist: int = 8) -> list:
         return self._inner.query_within(hash_val, max_dist)
 
     ## Groups indexed items whose perceptual hashes are within `max_dist` of a group seed.
-    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (default `6`).
+    ##
+    ## Iterates items in insertion order, seeding each unvisited item and absorbing all unvisited
+    ## items within `max_dist` bits. Uses 4-band tables for `max_dist <= 3`, temporary 8-band
+    ## tables for `4 <= max_dist <= 7`, and linear fallback for `max_dist >= 8`. Omits singletons.
+    ##
+    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (`>= 0`, default `6`).
     ## @returns List of duplicate groups, each a list of item IDs of length `>= 2`.
+    ## @raises ValueError: If `max_dist` is not a non-negative integer.
+    ## @see PhashIndex.query, PhashIndex.query_within
+    ## @example Grouping near-duplicate photos for cleanup
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex()
+    ## ph.add("a", "aaaa1111bbbb2222").add("b", "aaaa1111bbbb2223").add("solo", "5555aaaa5555aaaa")
+    ## groups = ph.find_duplicate_groups(max_dist=3)
+    ## # [["a", "b"]]
+    ## ```
+    ## @example Detecting cross-band distance-4 duplicates via 8-band lookup
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## ph = PhashIndex().add("x", "0000000000000000").add("y", "0001000100010001")
+    ## groups = ph.find_duplicate_groups(max_dist=4)
+    ## # [["x", "y"]]
+    ## ```
+    ## @example Returning empty list when fewer than two items exist
+    ## ```kirana
+    ## from kiranavec import PhashIndex
+    ##
+    ## assert PhashIndex().find_duplicate_groups(6) == []
+    ## ```
     def find_duplicate_groups(max_dist: int = 6) -> list:
         return self._inner.find_duplicate_groups(max_dist)
 
-## Computes the Euclidean (L2) magnitude of a numeric vector buffer or list.
+## Computes the Euclidean (L2) magnitude `sqrt(sum(v[i]^2))` of a numeric vector buffer or list.
+##
+## Runs in `O(D)` time with zero copy for `f32` buffers. Returns `0.0` for empty, zero, `NaN`,
+## or `Inf` inputs.
+##
 ## @param vec: `f32` buffer or numeric `list`.
 ## @returns Non-negative finite L2 norm as `float`.
+## @raises ValueError: If `vec` is not a buffer or numeric list, or has non-numeric elements.
+## @see normalize_f32, l2_distance
+## @example Computing Euclidean norm of a list
+## ```kirana
+## from kiranavec import l2_norm
+##
+## n = l2_norm([3.0, 4.0])  # 5.0
+## ```
+## @example Degenerate empty and zero vectors return 0.0
+## ```kirana
+## from kiranavec import l2_norm
+##
+## assert l2_norm([]) == 0.0
+## assert l2_norm([0.0, 0.0]) == 0.0
+## ```
+## @example Handling invalid input types
+## ```kirana
+## from kiranavec import l2_norm
+##
+## try:
+##     l2_norm("not_a_vector")
+## except err:
+##     print(err)
+## ```
 def l2_norm(vec) -> float:
     return _l2_norm(vec)
 
-## Returns a unit-length (`||v|| = 1.0`) `f32` copy of `vec` for fast dot-product similarity.
+## Returns a newly allocated unit-length (`||v|| = 1.0`) `f32` copy of `vec`.
+##
+## Enables single-`dot` cosine comparisons without mutating the input. Returns a zero-filled `f32`
+## buffer of the same length when `vec` is empty, non-finite (`NaN`/`Inf`), or has
+## `l2_norm(vec) <= 1e-7`.
+##
 ## @param vec: Input `f32` buffer or numeric `list`.
-## @returns Normalized `f32` buffer.
+## @returns Newly allocated L2-normalized (or zero-filled) `f32` buffer.
+## @raises ValueError: If `vec` is not a buffer or numeric list, or contains non-numeric elements.
+## @see l2_norm, cosine_sim, VectorIndex
+## @example Unit-normalizing an embedding before persistence
+## ```kirana
+## from kiranavec import normalize_f32, l2_norm
+##
+## u = normalize_f32([3.0, 4.0])
+## # l2_norm(u) ~= 1.0
+## ```
+## @example Safe zero-filled buffer on zero-norm input
+## ```kirana
+## from kirana.buffers import length as buf_len, get as buf_get
+## from kiranavec import normalize_f32
+##
+## z = normalize_f32([0.0, 0.0])
+## # buf_len(z) == 2 and buf_get(z, 0) == 0.0
+## ```
 def normalize_f32(vec):
     return _normalize_f32(vec)
 
 ## Computes cosine similarity between two equal-length vectors in the range `[-1.0, 1.0]`.
+##
+## Scale-invariant directional similarity (`dot(a, b) / (||a|| * ||b||)`) clamped to `[-1.0, 1.0]`.
+## Returns `0.0` when either vector is empty, has `l2_norm <= 1e-7`, or contains `NaN`/`Inf`.
+##
 ## @param a: First embedding vector (`f32` buffer or numeric `list`).
-## @param b: Second embedding vector (`f32` buffer or numeric `list`).
-## @returns Similarity score (`1.0` = identical direction, `0.0` = orthogonal).
-## @example
+## @param b: Second embedding vector (`f32` buffer or numeric `list`), same length as `a`.
+## @returns Similarity score in `[-1.0, 1.0]` (`1.0` = identical direction, `0.0` = orthogonal).
+## @raises ValueError: If `a` and `b` have different lengths or invalid types/elements.
+## @see l2_distance, normalize_f32, VectorIndex
+## @example Measuring semantic alignment between two vectors
 ## ```kirana
+## from kiranavec import cosine_sim
+##
 ## score = cosine_sim([1.0, 0.0], [0.9, 0.1])
+## ```
+## @example Zero-vector and orthogonal edge cases
+## ```kirana
+## from kiranavec import cosine_sim
+##
+## ortho = cosine_sim([1.0, 0.0], [0.0, 1.0])  # 0.0
+## zero = cosine_sim([0.0, 0.0], [1.0, 0.0])   # 0.0
+## ```
+## @example Catching mismatched dimensions
+## ```kirana
+## from kiranavec import cosine_sim
+##
+## try:
+##     cosine_sim([1.0, 0.0], [1.0, 0.0, 0.0])
+## except err:
+##     print(err)
 ## ```
 def cosine_sim(a, b) -> float:
     return _cosine_sim(a, b)
 
-## Computes the Euclidean (L2) distance between two equal-length vectors.
+## Computes the Euclidean (L2) distance `sqrt(sum((a[i] - b[i])^2))` between two equal-length vectors.
+##
+## Captures both direction and magnitude differences in `O(D)` time. Returns `0.0` for identical
+## vectors, empty vectors, or non-finite squared sums.
+##
 ## @param a: First vector (`f32` buffer or numeric `list`).
-## @param b: Second vector (`f32` buffer or numeric `list`).
-## @returns Non-negative distance as `float`.
+## @param b: Second vector (`f32` buffer or numeric `list`), same length as `a`.
+## @returns Non-negative finite Euclidean distance as `float`.
+## @raises ValueError: If `a` and `b` have different lengths or invalid types/elements.
+## @see cosine_sim, l2_norm
+## @example Computing distance between two points
+## ```kirana
+## from kiranavec import l2_distance
+##
+## d = l2_distance([0.0, 0.0], [3.0, 4.0])  # 5.0
+## ```
+## @example Identical and empty inputs return 0.0
+## ```kirana
+## from kiranavec import l2_distance
+##
+## assert l2_distance([1.0, 2.0], [1.0, 2.0]) == 0.0
+## assert l2_distance([], []) == 0.0
+## ```
+## @example Handling mismatched lengths
+## ```kirana
+## from kiranavec import l2_distance
+##
+## try:
+##     l2_distance([1.0], [1.0, 2.0])
+## except err:
+##     print(err)
+## ```
 def l2_distance(a, b) -> float:
     return _l2_distance(a, b)
 
-## Creates a new in-memory `VectorIndex` for Top-K cosine similarity queries.
+## Creates a new in-memory `VectorIndex` for exact Top-K cosine similarity queries.
+##
+## Factory equivalent to `VectorIndex(dim)`. Validates that `dim` is a positive integer.
+##
 ## @param dim: Fixed positive embedding dimension (e.g., `512` for CLIP ViT-B/32).
-## @returns Empty `VectorIndex` ready for `.add(id, vec)` and `.search(query, top_k)`.
+## @returns Empty `VectorIndex` ready for `.add(item_id, vec)` and `.search(query_vec, top_k)`.
+## @raises ValueError: If `dim` is not an integer or `dim <= 0`.
+## @see VectorIndex
+## @example Creating and populating an index via factory function
+## ```kirana
+## from kiranavec import create_vector_index
+##
+## idx = create_vector_index(4)
+## idx.add("item_1", [1.0, 0.0, 0.0, 0.0])
+## hits = idx.search([0.9, 0.1, 0.0, 0.0], top_k=1)
+## ```
+## @example Rejecting invalid zero or negative dimensions
+## ```kirana
+## from kiranavec import create_vector_index
+##
+## try:
+##     create_vector_index(0)
+## except err:
+##     print(err)
+## ```
 def create_vector_index(dim: int) -> VectorIndex:
     return VectorIndex(dim)
 
-## Computes the bitwise Hamming distance between two 64-bit integer hashes.
+## Computes the bitwise Hamming distance between two 64-bit integer hashes across all 64 bits.
+##
+## Runs in `O(1)` time across all 16 nibbles (64 bits), including two's-complement negative
+## integers (`hamming_distance(-1, 0) == 64`).
+##
 ## @param a: First 64-bit integer hash.
 ## @param b: Second 64-bit integer hash.
 ## @returns Number of differing bits (`0` to `64`).
+## @raises ValueError: If either argument is not an `int`.
+## @see hamming_hex, PhashIndex
+## @example Measuring bit distance between integer hashes
+## ```kirana
+## from kiranavec import hamming_distance
+##
+## d = hamming_distance(255, 252)  # 2
+## ```
+## @example Handling full 64-bit signed values
+## ```kirana
+## from kiranavec import hamming_distance
+##
+## d_all = hamming_distance(-1, 0)  # 64
+## ```
+## @example Catching non-integer argument errors
+## ```kirana
+## from kiranavec import hamming_distance
+##
+## try:
+##     hamming_distance("00", 0)
+## except err:
+##     print(err)
+## ```
 def hamming_distance(a: int, b: int) -> int:
     return _hamming_distance(a, b)
 
 ## Computes the bitwise Hamming distance between two equal-length hexadecimal perceptual hashes.
+##
+## Parses hex characters case-insensitively and validates every character strictly against
+## `0-9a-fA-F`. For 16-character 64-bit hashes, returns `0` to `64` identically on VM and AOT.
+##
 ## @param a: First hex pHash string (e.g., 16-char hash from `KiranaIMG.phash_hex()`).
 ## @param b: Second hex pHash string of identical length.
-## @returns Bit distance (`<= 8` typically indicates a near-duplicate photo).
+## @returns Bit distance (`0` to `4 * len(a)`; `<= 8` typically indicates a near-duplicate photo).
+## @raises ValueError: If inputs are not strings, lengths differ, or any character is non-hex.
+## @see hamming_distance, PhashIndex
+## @example Comparing 16-character perceptual hashes
+## ```kirana
+## from kiranavec import hamming_hex
+##
+## d = hamming_hex("a1b2c3d4e5f60708", "a1b2c3d4e5f60709")  # 1
+## ```
+## @example Case-insensitive exact match check
+## ```kirana
+## from kiranavec import hamming_hex
+##
+## assert hamming_hex("f123456789abcdef", "F123456789ABCDEF") == 0
+## ```
+## @example Rejecting invalid hex characters
+## ```kirana
+## from kiranavec import hamming_hex
+##
+## try:
+##     hamming_hex("g123456789abcdef", "0123456789abcdef")
+## except err:
+##     print(err)
+## ```
 def hamming_hex(a: str, b: str) -> int:
     return _hamming_hex(a, b)
 
 ## Creates a new 64-bit `PhashIndex` for fast near-duplicate image lookup by Hamming threshold.
+##
+## Factory equivalent to `PhashIndex()`.
+##
 ## @returns Empty `PhashIndex`.
+## @see PhashIndex
+## @example Creating and querying a perceptual hash index
+## ```kirana
+## from kiranavec import create_phash_index
+##
+## ph = create_phash_index()
+## ph.add("shot_1", "a1b2c3d4e5f60708").add("shot_2", "a1b2c3d4e5f60709")
+## hits = ph.query_within("a1b2c3d4e5f60708", max_dist=2)
+## ```
+## @example Grouping duplicates right after ingestion
+## ```kirana
+## from kiranavec import create_phash_index
+##
+## ph = create_phash_index().add("a", "0000000000000000").add("b", "0000000000000003")
+## groups = ph.find_duplicate_groups(max_dist=3)
+## ```
 def create_phash_index() -> PhashIndex:
     return PhashIndex()
 
 ## Clusters burst items using both visual similarity and capture timestamp proximity.
+##
+## Sorts items chronologically (`O(N log N)` iterative merge sort), splits strictly on temporal
+## gaps exceeding `time_window_ms`, and runs incremental Lance-Williams average-linkage (UPGMA)
+## clustering inside each segment (with 96-item chunking and boundary-overlap merging for huge
+## continuous bursts). Applies a `-0.08` cross-camera penalty and up to `+0.05` proximity bonus.
+##
 ## @param items: List of item dicts with `"id"`, `"ts_ms"` (or `"ts"`), `"vec"`, and optional `"camera"`.
 ## @param sim_threshold: Minimum average-linkage affinity (default `0.84`) to merge clusters.
-## @param time_window_ms: Maximum capture time gap in milliseconds (default `15000.0`).
-## @returns List of clusters, each containing grouped item IDs.
+## @param time_window_ms: Maximum capture time gap in milliseconds; `<= 0.0` disables time cutoff
+##   and time bonus (default `15000.0`).
+## @returns List of clusters, each containing grouped item `"id"` values (including singletons).
+## @raises ValueError: If `items` is not a list, required fields are missing, timestamps are
+##   non-numeric, or item vector dimensions differ.
+## @see normalize_f32, cosine_sim
+## @example Grouping a multi-shot camera burst while isolating unrelated frames
+## ```kirana
+## from kiranavec import cluster_temporal_graph
+##
+## clusters = cluster_temporal_graph([
+##     {"id": "p1", "ts_ms": 1000, "camera": "R5", "vec": [1.0, 0.1, 0.0, 0.0]},
+##     {"id": "p2", "ts_ms": 1200, "camera": "R5", "vec": [0.98, 0.2, 0.0, 0.0]},
+##     {"id": "p3", "ts_ms": 1300, "camera": "R5", "vec": [0.0, 0.0, 1.0, 0.1]}
+## ], sim_threshold=0.85, time_window_ms=10000.0)
+## ```
+## @example Clustering purely by visual similarity (time_window_ms=0.0)
+## ```kirana
+## from kiranavec import cluster_temporal_graph
+##
+## clusters = cluster_temporal_graph([
+##     {"id": "a", "ts": 100, "vec": [1.0, 0.0]},
+##     {"id": "b", "ts": 500000, "vec": [0.99, 0.05]}
+## ], sim_threshold=0.90, time_window_ms=0.0)
+## ```
+## @example Empty list returns empty cluster list
+## ```kirana
+## from kiranavec import cluster_temporal_graph
+##
+## assert cluster_temporal_graph([]) == []
+## ```
 def cluster_temporal_graph(
     items: list,
     sim_threshold: float = 0.84,

@@ -86,11 +86,44 @@ def _sort_ints_asc(vals: list) -> list:
     return vals
 
 ## Computes the bitwise Hamming distance between two equal-length hexadecimal perceptual hashes.
-## Rejects mismatched lengths or non-hexadecimal characters with `ValueError`.
+##
+## Compares `a` and `b` nibble by nibble using a 4-bit XOR popcount lookup table in `O(len(a))`
+## time. Hexadecimal digits are parsed case-insensitively (`0-9`, `a-f`, `A-F`) and any equal
+## string length is supported (for 16-char 64-bit hashes from `KiranaIMG.phash_hex()`, the return
+## value ranges from `0` to `64`). Empty strings (`""`, `""`) return `0`.
+##
+## Strict validation prevents silent corruption: mismatched string lengths or any character outside
+## `0-9a-fA-F` immediately raise `ValueError`.
+##
 ## @param a: First hexadecimal perceptual hash string.
-## @param b: Second hexadecimal perceptual hash string.
+## @param b: Second hexadecimal perceptual hash string of identical length.
 ## @returns Number of differing bits (`0` to `4 * len(a)`).
-## @raises ValueError: If inputs are not strings, lengths differ, or any char is not valid hex.
+## @raises ValueError: If inputs are not strings, lengths differ, or any character is not valid hex.
+## @note Compares all 64 bits identically on both KiranaLang VM and Native AOT builds.
+## @see hamming_distance, PhashIndex
+## @example Comparing 64-bit hex perceptual hashes from KiranaIMG
+## ```kirana
+## from kiranavec.phash import hamming_hex
+##
+## d_near = hamming_hex("a1b2c3d4e5f60708", "a1b2c3d4e5f60709")  # 1
+## d_max = hamming_hex("0000000000000000", "ffffffffffffffff")   # 64
+## ```
+## @example Case-insensitive hex comparison and MSB precision
+## ```kirana
+## from kiranavec.phash import hamming_hex
+##
+## d_case = hamming_hex("a1b2c3d4e5f60708", "A1B2C3D4E5F60708")  # 0
+## d_msb = hamming_hex("f123456789abcdef", "7123456789abcdef")   # 1
+## ```
+## @example Handling invalid hex characters or mismatched lengths
+## ```kirana
+## from kiranavec.phash import hamming_hex
+##
+## try:
+##     hamming_hex("000000000000000z", "0000000000000000")
+## except err:
+##     print(err)
+## ```
 def hamming_hex(a: str, b: str) -> int:
     if type(a) != "str" or type(b) != "str":
         raise "ValueError: hamming_hex expects two strings"
@@ -107,10 +140,39 @@ def hamming_hex(a: str, b: str) -> int:
     return dist
 
 ## Computes the bitwise Hamming distance between two 64-bit integer hashes across all 64 bits.
-## @param a: First integer hash.
-## @param b: Second integer hash.
+##
+## Computes `x = a ^ b` and sums the 4-bit popcount across all 16 nibbles (64 bits) in constant
+## `O(1)` time. Works across the full 64-bit two's-complement range, including negative integers
+## (for example, `hamming_distance(-1, 0) == 64` and `hamming_distance(-1, -2) == 1`).
+##
+## @param a: First 64-bit integer hash.
+## @param b: Second 64-bit integer hash.
 ## @returns Number of differing bits (`0` to `64`).
-## @raises ValueError: If inputs are not integers.
+## @raises ValueError: If either `a` or `b` is not an `int`.
+## @see hamming_hex, PhashIndex
+## @example Comparing positive integer hashes
+## ```kirana
+## from kiranavec.phash import hamming_distance
+##
+## d0 = hamming_distance(255, 255)  # 0
+## d2 = hamming_distance(255, 252)  # 2
+## ```
+## @example Comparing negative 64-bit two's-complement hashes
+## ```kirana
+## from kiranavec.phash import hamming_distance
+##
+## d_all = hamming_distance(-1, 0)   # 64
+## d_one = hamming_distance(-1, -2)  # 1
+## ```
+## @example Handling non-integer arguments
+## ```kirana
+## from kiranavec.phash import hamming_distance
+##
+## try:
+##     hamming_distance("ff", 255)
+## except err:
+##     print(err)
+## ```
 def hamming_distance(a: int, b: int) -> int:
     if type(a) != "int" or type(b) != "int":
         raise "ValueError: hamming_distance expects two integers"
@@ -124,24 +186,124 @@ def hamming_distance(a: int, b: int) -> int:
     return count
 
 ## In-memory 64-bit perceptual hash index using 4x4-char hex bands for VM/AOT parity.
+##
+## Stores every inserted hash as a canonical 16-character lowercase hexadecimal string (`0-9a-f`)
+## and indexes its four disjoint 16-bit (4-char) bands (`h[0:4]`, `h[4:8]`, `h[8:12]`, `h[12:16]`).
+## Accepts 16-character hex strings (case-insensitive) and 64-bit integers interchangeably across
+## `.add()`, `.query()`, and `.query_within()`.
+##
+## Candidate lookup strategy (100% exact recall, zero false negatives):
+## - `.query()` / `.query_within()` with `max_dist <= 3` probes only the four 16-bit band buckets
+##   (pigeonhole guarantee), then verifies candidates with `hamming_hex`.
+## - `.query()` / `.query_within()` with `max_dist >= 4` performs an exact linear scan.
+## - `.find_duplicate_groups()` uses 4-band tables for `max_dist <= 3`, builds temporary 8-band
+##   (8-bit) tables for `4 <= max_dist <= 7`, and falls back to exact linear scan for `>= 8`.
+##
+## @note The index is append-only; rebuild from persistent storage when deleting items.
+## @see create_phash_index, hamming_hex, hamming_distance
+## @example Detecting near-duplicate photos with query_within
+## ```kirana
+## from kiranavec.phash import PhashIndex
+##
+## pi = PhashIndex()
+## pi.add("img_1", "a1b2c3d4e5f60708").add("img_2", "a1b2c3d4e5f60709")
+## hits = pi.query_within("a1b2c3d4e5f60708", max_dist=3)
+## # hits == [{"id": "img_1", "distance": 0}, {"id": "img_2", "distance": 1}]
+## ```
+## @example Batch grouping near-duplicates across a library
+## ```kirana
+## from kiranavec.phash import PhashIndex
+##
+## pi = PhashIndex()
+## pi.add("a", "0000000000000000").add("b", "0001000100010001").add("c", "5555aaaa5555aaaa")
+## groups = pi.find_duplicate_groups(max_dist=4)
+## # groups == [["a", "b"]]
+## ```
 class PhashIndex:
-    ## Initializes an empty `PhashIndex` with four 16-bit (4-char hex) band tables.
+    ## Initializes an empty `PhashIndex` with four 16-bit (4-char hex) band hash tables.
+    ##
+    ## Allocates empty `self.ids`, `self.hashes`, and `self.bands` (`[{}, {}, {}, {}]`).
+    ##
+    ## @see create_phash_index
+    ## @example Creating a new perceptual hash index
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## print(pi.count())
+    ## ```
+    ## @example Combining constructor with chained inserts
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("frame_0", "f123456789abcdef")
+    ## ```
     def __init__():
         self.ids = []
         self.hashes = []
         self.bands = [{}, {}, {}, {}]
 
-    ## Returns the number of perceptual hashes currently stored in the index.
-    ## @returns Indexed item count as `int`.
+    ## Returns the number of perceptual hashes currently stored in the index in `O(1)` time.
+    ##
+    ## @returns Indexed item count as a non-negative `int`.
+    ## @see PhashIndex.add
+    ## @example Verifying index count before and after inserts
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## assert pi.count() == 0
+    ## pi.add("p1", "a1b2c3d4e5f60708")
+    ## assert pi.count() == 1
+    ## ```
+    ## @example Skipping duplicate scans on small indexes
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## if pi.count() >= 2:
+    ##     groups = pi.find_duplicate_groups(6)
+    ## ```
     def count() -> int:
         return self.ids.length()
 
     ## Inserts an item ID and its 64-bit perceptual hash (16-char hex string or integer).
-    ## Stores the canonical lowercase 16-char hex representation and indexes all four 4-char bands.
-    ## @param item_id: Unique identifier for the item.
-    ## @param h: 16-character hexadecimal hash string or 64-bit integer.
-    ## @returns This `PhashIndex` instance for method chaining.
-    ## @raises ValueError: If `h` is not a valid 16-char hex string or integer.
+    ##
+    ## Canonicalizes `h` into a 16-character lowercase hex string (`0-9a-f`), appends `item_id`
+    ## and the canonical hash, and inserts the item index into all four 16-bit (4-char) band
+    ## buckets in `O(1)` average time. Integer inputs are converted across all 16 nibbles (64 bits)
+    ## so integer and hex queries match each other identically.
+    ##
+    ## @param item_id: Identifier for the indexed item.
+    ## @param h: 16-character hexadecimal hash string (case-insensitive) or 64-bit integer.
+    ## @returns This `PhashIndex` instance (`self`) for method chaining.
+    ## @raises ValueError: If `h` is neither a valid 16-char hex string nor an `int`.
+    ## @see PhashIndex.query, PhashIndex.query_within
+    ## @example Mixing 16-character hex strings and 64-bit integers
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## pi.add("hex_item", "00000000000000fe").add("int_item", 255)
+    ## # Both items are 1 bit apart and match each other in queries
+    ## ```
+    ## @example Uppercase hex strings are canonicalized automatically
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("upper", "A1B2C3D4E5F60708")
+    ## hits = pi.query("a1b2c3d4e5f60708", max_dist=0)
+    ## ```
+    ## @example Handling invalid hash length or characters
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## try:
+    ##     pi.add("bad", "abcd")
+    ## except err:
+    ##     print(err)
+    ## ```
     def add(item_id: str, h):
         ch = _canonical_hex16(h)
         idx = self.ids.length()
@@ -157,11 +319,45 @@ class PhashIndex:
         return self
 
     ## Finds all indexed items within `max_dist` Hamming distance of `h`.
-    ## Uses 4-band pigeonhole lookup when `max_dist <= 3` and full exact scan otherwise.
-    ## @param h: Query 16-character hex hash string or 64-bit integer.
-    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ##
+    ## Uses 4-band pigeonhole candidate lookup when `max_dist <= 3` (guaranteeing zero false
+    ## negatives because at most 3 differing bits cannot alter all 4 disjoint 16-bit bands) and
+    ## falls back to an exact full scan when `max_dist >= 4`. Matches are sorted by ascending
+    ## `"distance"` using insertion sort.
+    ##
+    ## @param h: Query 16-character hex hash string (case-insensitive) or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (`>= 0`, default `8`).
     ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
-    ## @raises ValueError: If `h` is invalid or `max_dist < 0`.
+    ## @raises ValueError: If `h` is not a valid 16-char hex string or `int`, or `max_dist < 0`.
+    ## @note Use `max_dist <= 3` for sub-millisecond upload deduplication via the 4-band fast path.
+    ## @see PhashIndex.query_within, PhashIndex.find_duplicate_groups, hamming_hex
+    ## @example Fast 4-band exact and near-duplicate lookup
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## pi.add("msb_a", "f123456789abcdef").add("msb_b", "7123456789abcdef")
+    ## hits = pi.query("f123456789abcdef", max_dist=1)
+    ## # hits[0] == {"id": "msb_a", "distance": 0}, hits[1] == {"id": "msb_b", "distance": 1}
+    ## ```
+    ## @example Querying with a 64-bit integer against mixed entries
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("i1", 255).add("h1", "00000000000000fe")
+    ## hits = pi.query(255, max_dist=1)
+    ## # Returns both "i1" (distance 0) and "h1" (distance 1)
+    ## ```
+    ## @example Handling negative max_dist validation
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## try:
+    ##     pi.query("0000000000000000", max_dist=-1)
+    ## except err:
+    ##     print(err)
+    ## ```
     def query(h, max_dist: int = 8) -> list:
         _validate_max_dist(max_dist)
         ch = _canonical_hex16(h)
@@ -191,11 +387,30 @@ class PhashIndex:
         return _sort_hits_by_dist(out)
 
     ## Finds all indexed items within `max_dist` Hamming distance of `hash_val`.
-    ## Unified alias for `query(hash_val, max_dist)`.
-    ## @param hash_val: Query 16-character hex hash string or 64-bit integer.
-    ## @param max_dist: Maximum inclusive Hamming distance to return (default `8`).
+    ##
+    ## Unified alias for `query(hash_val, max_dist)`, preserving identical 4-band pigeonhole
+    ## acceleration (`max_dist <= 3`), exact linear scan (`max_dist >= 4`), validation, and
+    ## ascending `"distance"` ordering.
+    ##
+    ## @param hash_val: Query 16-character hex hash string (case-insensitive) or 64-bit integer.
+    ## @param max_dist: Maximum inclusive Hamming distance to return (`>= 0`, default `8`).
     ## @returns List of match dicts sorted by ascending `"distance"`, each with `"id"` and `"distance"`.
     ## @raises ValueError: If `hash_val` is invalid or `max_dist < 0`.
+    ## @see PhashIndex.query
+    ## @example Finding exact matches with max_dist=0
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("p1", "a1b2c3d4e5f60708")
+    ## exact = pi.query_within("a1b2c3d4e5f60708", max_dist=0)
+    ## ```
+    ## @example Using a wider threshold for cropped or recompressed images
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("p1", "0000000000000000").add("p2", "0001000100010001")
+    ## near = pi.query_within("0000000000000000", max_dist=6)
+    ## ```
     def query_within(hash_val, max_dist: int = 8) -> list:
         return self.query(hash_val, max_dist)
 
@@ -220,12 +435,53 @@ class PhashIndex:
         return tables
 
     ## Groups indexed items whose perceptual hashes are within `max_dist` of a group seed.
-    ## Uses 4-band pigeonhole candidates for `max_dist <= 3`, 8-band (8-bit) candidates for
-    ## `4 <= max_dist <= 7`, and exact linear fallback for `max_dist >= 8`.
-    ## Only groups containing at least 2 items are returned.
-    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (default `6`).
+    ##
+    ## Walks items in insertion order: each unvisited item `i` becomes a seed, and every unvisited
+    ## item `j > i` with `hamming_hex(hash[i], hash[j]) <= max_dist` is collected into that seed's
+    ## group (in ascending insertion order) and marked visited. Only groups containing at least 2
+    ## items are returned; singletons are omitted.
+    ##
+    ## Candidate acceleration by threshold (100% exact recall against each seed):
+    ## - `max_dist <= 3`: reuses the persistent 4-band (16-bit) tables `self.bands`.
+    ## - `4 <= max_dist <= 7`: builds temporary `O(N)` 8-band (8-bit, 2-char hex) tables so pairs
+    ##   differing by at most 7 bits share at least one identical byte band.
+    ## - `max_dist >= 8`: runs an exact linear scan over unvisited items `j > i`.
+    ##
+    ## @param max_dist: Maximum inclusive Hamming distance from a seed item (`>= 0`, default `6`).
     ## @returns List of duplicate groups, where each group is a list of item IDs of length `>= 2`.
-    ## @raises ValueError: If `max_dist < 0`.
+    ## @raises ValueError: If `max_dist` is not a non-negative integer.
+    ## @note Grouping is seed-based (star neighborhoods around each seed), not transitive chaining.
+    ## @see PhashIndex.query, PhashIndex.query_within
+    ## @example Grouping near-duplicates with the 4-band and 8-band paths
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## pi.add("d4_a", "0000000000000000").add("d4_b", "0001000100010001")
+    ## pi.add("d1_a", "aaaa1111bbbb2222").add("d1_b", "aaaa1111bbbb2223")
+    ## pi.add("solo", "5555aaaa5555aaaa")
+    ##
+    ## tight = pi.find_duplicate_groups(max_dist=3)   # [["d1_a", "d1_b"]]
+    ## medium = pi.find_duplicate_groups(max_dist=4)  # [["d4_a", "d4_b"], ["d1_a", "d1_b"]]
+    ## ```
+    ## @example Empty or single-item index returns an empty list
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex().add("only_one", "a1b2c3d4e5f60708")
+    ## groups = pi.find_duplicate_groups(max_dist=6)
+    ## # groups == []
+    ## ```
+    ## @example Handling negative max_dist errors
+    ## ```kirana
+    ## from kiranavec.phash import PhashIndex
+    ##
+    ## pi = PhashIndex()
+    ## try:
+    ##     pi.find_duplicate_groups(max_dist=-2)
+    ## except err:
+    ##     print(err)
+    ## ```
     def find_duplicate_groups(max_dist: int = 6) -> list:
         _validate_max_dist(max_dist)
         n = self.ids.length()

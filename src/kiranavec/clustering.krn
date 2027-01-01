@@ -295,15 +295,72 @@ def _sort_indices_by_ts(ts_list: list) -> list:
     return order
 
 ## Clusters items into burst groups using capture timestamp proximity and L2-normalized vectors.
-## Sorts items chronologically, splits strictly on temporal gaps exceeding `time_window_ms`,
-## and runs incremental average-linkage agglomerative clustering (with boundary-overlap merging
-## for huge continuous bursts).
+##
+## Designed for photo culling and event-timeline grouping where single-linkage clustering would
+## suffer from chaining drift. Executes a five-stage pipeline:
+## 1. Validates every item dict, checks uniform vector dimensionality, and L2-normalizes each
+##    vector once via `normalize_f32`.
+## 2. Sorts item indices chronologically with an iterative `O(N log N)` merge sort (no recursion
+##    limit).
+## 3. Splits the sorted timeline strictly where consecutive timestamps exceed `time_window_ms`
+##    (when `time_window_ms > 0.0`).
+## 4. Inside each segment, computes pairwise affinity combining clamped cosine similarity in
+##    `[-1.0, 1.0]`, a `-0.08` penalty when both items have different non-empty `"camera"` strings,
+##    and a `+(1.0 - dt / time_window_ms) * 0.05` temporal proximity bonus (when `time_window_ms > 0.0`).
+##    Pairs exceeding `time_window_ms` receive a `-2.0` veto sentinel (`< -1.5`), preventing any
+##    cluster merge that would span two items further apart than `time_window_ms` while preserving
+##    legitimate negative cosine values in `[-1.0, 0.0)`.
+## 5. Runs incremental Lance-Williams average-linkage (UPGMA) merging (`O(W^2)` per chunk, with
+##    96-item chunking and boundary-overlap merging for huge continuous bursts).
+##
+## Every input item appears in exactly one output cluster, including singletons (`[id]`).
+##
 ## @param items: List of item dicts containing `"id"`, `"vec"` (`f32` buffer or numeric `list`),
-##   `"ts_ms"` (or `"ts"`) timestamp in ms, and optional `"camera"` string.
+##   `"ts_ms"` (or fallback `"ts"`) numeric timestamp in ms, and optional `"camera"` string.
 ## @param sim_threshold: Minimum average-linkage affinity required to merge clusters (default `0.84`).
-## @param time_window_ms: Max capture time gap in ms; `<= 0.0` disables time cutoff (default `15000.0`).
+## @param time_window_ms: Max capture time gap in ms; `<= 0.0` disables time cutoff and time bonus
+##   (default `15000.0`).
 ## @returns List of clusters, where each cluster is a list of grouped item `"id"` values.
-## @raises ValueError: If `items` is not a list, required fields are missing, or vector dims differ.
+## @raises ValueError: If `items` is not a list, an item is not a dict, required fields are missing,
+##   timestamps are non-numeric, or vector dimensions differ across items.
+## @warning Simultaneous same-camera frames (`dt = 0`) get a `+0.05` bonus, so `sim_threshold = 0.84`
+##   merges raw cosine `>= 0.79` at `dt = 0`, `>= 0.84` near `time_window_ms`, and `>= 0.87` across
+##   different `"camera"` bodies.
+## @see normalize_f32, cosine_sim, VectorIndex
+## @example Multi-camera event burst clustering
+## ```kirana
+## from kiranavec.clustering import cluster_temporal_graph
+##
+## shots = [
+##     {"id": "b1", "ts_ms": 1000, "camera": "R5", "vec": [1.0, 0.1, 0.0, 0.0]},
+##     {"id": "b2", "ts_ms": 1200, "camera": "R5", "vec": [0.98, 0.2, 0.0, 0.0]},
+##     {"id": "c1", "ts_ms": 1300, "camera": "R5", "vec": [0.0, 0.0, 1.0, 0.1]},
+##     {"id": "b3", "ts_ms": 90000, "camera": "R5", "vec": [1.0, 0.1, 0.0, 0.0]}
+## ]
+## clusters = cluster_temporal_graph(shots, sim_threshold=0.85, time_window_ms=10000.0)
+## # [["b1", "b2"], ["c1"], ["b3"]]
+## ```
+## @example Pure visual clustering with timestamps disabled (time_window_ms <= 0.0)
+## ```kirana
+## from kiranavec.clustering import cluster_temporal_graph
+##
+## items = [
+##     {"id": "a", "ts": 100, "vec": [1.0, 0.0]},
+##     {"id": "b", "ts": 999999, "vec": [0.99, 0.05]}
+## ]
+## clusters = cluster_temporal_graph(items, sim_threshold=0.90, time_window_ms=0.0)
+## # [["a", "b"]]
+## ```
+## @example Handling empty input and missing-field validation errors
+## ```kirana
+## from kiranavec.clustering import cluster_temporal_graph
+##
+## empty = cluster_temporal_graph([])  # []
+## try:
+##     cluster_temporal_graph([{"id": "x", "ts_ms": 1000}])
+## except err:
+##     print(err)
+## ```
 def cluster_temporal_graph(
     items: list,
     sim_threshold: float = 0.84,
