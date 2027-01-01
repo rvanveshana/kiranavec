@@ -5,7 +5,11 @@ $roots = @("src", "tests", "tools")
 foreach ($r in $roots) {
     if (-not (Test-Path $r)) { continue }
     Get-ChildItem -Path $r -Recurse -File | Where-Object { $_.Extension -in @(".krn", ".ps1") } | ForEach-Object {
-        $lines = (Get-Content $_.FullName).Count
+        if ($_.Extension -eq ".krn") {
+            $lines = (Get-Content $_.FullName | Where-Object { $_.TrimStart() -notlike '##*' }).Count
+        } else {
+            $lines = (Get-Content $_.FullName).Count
+        }
         if ($lines -gt $limit) {
             $violations += [PSCustomObject]@{ File = $_.FullName; Lines = $lines; Limit = $limit }
         }

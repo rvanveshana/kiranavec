@@ -29,11 +29,48 @@ def _to_f32_buf(vec):
         return out
     raise "ValueError: expected f32 buffer or numeric list, got " + t
 
-## Computes the Euclidean (L2) magnitude of a numeric vector buffer or list.
-## Returns `0.0` for empty, zero, `NaN`, or `Inf` vectors.
-## @param vec: Input `kirana.buffers` numeric buffer or numeric `list`.
+## Computes the Euclidean (L2) magnitude `sqrt(sum(v[i]^2))` of a numeric vector buffer or list.
+##
+## Uses the native `kirana.buffers.dot(b, b)` inner product directly on `f32` buffers (zero copy)
+## and converts numeric `list` inputs into a temporary `f32` buffer before computing the norm.
+## Runs in `O(D)` time for dimension `D`.
+##
+## Degenerate inputs are handled safely without raising or propagating floating-point errors:
+## - Empty buffers or empty lists (`[]`) return `0.0`.
+## - All-zero vectors return `0.0`.
+## - Vectors containing `NaN` or `Inf` (or whose squared sum overflows to `Inf`) return `0.0`.
+##
+## @param vec: Input `kirana.buffers` numeric buffer or numeric `list` (`int`/`float` elements).
 ## @returns Non-negative finite L2 norm as `float`.
-## @raises ValueError: If `vec` is not a buffer or numeric list.
+## @raises ValueError: If `vec` is neither a buffer nor a list, or if a list element is non-numeric.
+## @note Passing a pre-allocated `f32` buffer avoids per-call list-to-buffer conversion overhead.
+## @see normalize_f32, cosine_sim, l2_distance
+## @example Computing the L2 norm of a numeric list
+## ```kirana
+## from kiranavec.vectors import l2_norm
+##
+## mag = l2_norm([3.0, 4.0])
+## # mag == 5.0
+## ```
+## @example Handling empty, zero, and non-finite vectors safely
+## ```kirana
+## from kirana.math import sqrt
+## from kiranavec.vectors import l2_norm
+##
+## empty_mag = l2_norm([])
+## zero_mag = l2_norm([0.0, 0.0, 0.0])
+## nan_mag = l2_norm([sqrt(-1.0), 1.0])
+## # empty_mag == 0.0, zero_mag == 0.0, nan_mag == 0.0
+## ```
+## @example Guarding against invalid input types
+## ```kirana
+## from kiranavec.vectors import l2_norm
+##
+## try:
+##     l2_norm(["bad", 1.0])
+## except err:
+##     print(err)
+## ```
 def l2_norm(vec) -> float:
     b = _to_f32_buf(vec)
     if buf_len(b) == 0:
@@ -46,11 +83,51 @@ def l2_norm(vec) -> float:
         return 0.0
     return norm
 
-## Returns a unit-length (`||v|| = 1.0`) `f32` copy of `vec` for fast dot-product cosine similarity.
-## Returns a zero-filled `f32` buffer of the same length when `l2_norm(vec) <= 1e-7`, empty, or non-finite.
-## @param vec: Input `f32` buffer or numeric `list`.
-## @returns Newly allocated L2-normalized `f32` buffer.
-## @raises ValueError: If `vec` is not a buffer or numeric list.
+## Returns a newly allocated unit-length (`||v|| = 1.0`) `f32` copy of `vec`.
+##
+## Scales every component by `1.0 / l2_norm(vec)` so subsequent cosine similarity comparisons
+## reduce to a single `dot(u, v)` inner product with no division or square root. Runs in `O(D)`
+## time and allocates `4 * D` bytes for the output `f32` buffer. The input buffer or list is
+## never mutated.
+##
+## Edge-case behavior:
+## - Empty inputs return a 0-length `f32` buffer.
+## - Zero vectors, near-zero vectors (`l2_norm(vec) <= 1e-7`), and vectors containing `NaN` or
+##   `Inf` return a freshly allocated zero-filled `f32` buffer of the same length.
+##
+## @param vec: Input `f32` buffer or numeric `list` (`int`/`float` elements).
+## @returns Newly allocated unit-normalized (or zero-filled on degenerate input) `f32` buffer.
+## @raises ValueError: If `vec` is not a buffer or numeric list, or contains a non-numeric element.
+## @note Always allocates a fresh `f32` buffer; the caller's original input remains unchanged.
+## @see l2_norm, cosine_sim, VectorIndex.add
+## @example Normalizing an embedding for fast dot-product similarity
+## ```kirana
+## from kirana.buffers import dot
+## from kiranavec.vectors import normalize_f32, l2_norm
+##
+## u = normalize_f32([3.0, 4.0])
+## # l2_norm(u) ~= 1.0, dot(u, u) ~= 1.0
+## ```
+## @example Degenerate zero-vector and empty-input behavior
+## ```kirana
+## from kirana.buffers import length as buf_len, get as buf_get
+## from kiranavec.vectors import normalize_f32
+##
+## z = normalize_f32([0.0, 0.0])
+## e = normalize_f32([])
+## # buf_len(z) == 2 and buf_get(z, 0) == 0.0; buf_len(e) == 0
+## ```
+## @example Preserving the caller's input buffer without in-place mutation
+## ```kirana
+## from kirana.buffers import alloc, get as buf_get, set as buf_set
+## from kiranavec.vectors import normalize_f32
+##
+## raw = alloc("f32", 2)
+## buf_set(raw, 0, 3.0)
+## buf_set(raw, 1, 4.0)
+## unit = normalize_f32(raw)
+## # buf_get(raw, 0) is still 3.0; buf_get(unit, 0) ~= 0.6
+## ```
 def normalize_f32(vec):
     b = _to_f32_buf(vec)
     n = buf_len(b)
@@ -67,12 +144,46 @@ def normalize_f32(vec):
         i = i + 1
     return out
 
-## Computes the cosine similarity between two equal-length vectors in the range `[-1.0, 1.0]`.
-## Returns `0.0` when vectors are empty, zero-norm (`<= 1e-7`), or contain `NaN`/`Inf`.
-## @param a: First vector buffer or numeric `list`.
-## @param b: Second vector buffer or numeric `list`.
+## Computes the cosine similarity `dot(a, b) / (||a|| * ||b||)` between two equal-length vectors.
+##
+## Measures directional alignment independent of vector magnitude in `O(D)` time, returning a
+## value strictly clamped to `[-1.0, 1.0]` (`1.0` = identical direction, `0.0` = orthogonal,
+## `-1.0` = opposite direction). Accepts any mix of `f32` buffers and numeric `list` inputs.
+##
+## Edge-case behavior:
+## - Empty vectors (`[]`, `[]`) return `0.0`.
+## - If either vector has `l2_norm <= 1e-7` or contains `NaN`/`Inf`, returns `0.0`.
+## - Floating-point rounding slightly outside `[-1.0, 1.0]` is clamped back into range.
+##
+## @param a: First vector (`f32` buffer or numeric `list`).
+## @param b: Second vector (`f32` buffer or numeric `list`), same length as `a`.
 ## @returns Cosine similarity as `float` in `[-1.0, 1.0]`.
-## @raises ValueError: If vector lengths differ or inputs are invalid.
+## @raises ValueError: If `a` and `b` have different lengths or invalid element/container types.
+## @see l2_distance, normalize_f32, VectorIndex.search
+## @example Comparing aligned, orthogonal, and opposite vectors
+## ```kirana
+## from kiranavec.vectors import cosine_sim
+##
+## same = cosine_sim([1.0, 0.0], [2.0, 0.0])       # 1.0
+## ortho = cosine_sim([1.0, 0.0], [0.0, 1.0])      # 0.0
+## opp = cosine_sim([1.0, 0.1], [-1.0, -0.1])      # -1.0
+## ```
+## @example Zero-vector and empty-vector safety
+## ```kirana
+## from kiranavec.vectors import cosine_sim
+##
+## s_zero = cosine_sim([0.0, 0.0], [1.0, 0.0])     # 0.0
+## s_empty = cosine_sim([], [])                    # 0.0
+## ```
+## @example Catching a dimension mismatch error
+## ```kirana
+## from kiranavec.vectors import cosine_sim
+##
+## try:
+##     cosine_sim([1.0, 0.0], [1.0, 0.0, 0.0])
+## except err:
+##     print(err)
+## ```
 def cosine_sim(a, b) -> float:
     ba = _to_f32_buf(a)
     bb = _to_f32_buf(b)
@@ -98,12 +209,45 @@ def cosine_sim(a, b) -> float:
         return -1.0
     return sc
 
-## Computes the Euclidean (L2) distance between two equal-length vectors.
-## Returns `0.0` for empty vectors or when squared distance is non-positive or non-finite.
-## @param a: First vector buffer or numeric `list`.
-## @param b: Second vector buffer or numeric `list`.
-## @returns Non-negative L2 distance as `float`.
-## @raises ValueError: If vector lengths differ or inputs are invalid.
+## Computes the Euclidean (L2) distance `sqrt(sum((a[i] - b[i])^2))` between two equal-length vectors.
+##
+## Sensitive to both direction and magnitude; runs in `O(D)` time with zero heap allocation when
+## both inputs are already `f32` buffers. For unit-normalized embeddings, L2 distance relates
+## monotonically to cosine similarity via `d^2 = 2 * (1 - cosine_sim(a, b))`.
+##
+## Edge-case behavior:
+## - Identical vectors and empty vectors (`[]`, `[]`) return `0.0`.
+## - If squared distance is non-positive or non-finite (`NaN`/`Inf`), returns `0.0`.
+##
+## @param a: First vector (`f32` buffer or numeric `list`).
+## @param b: Second vector (`f32` buffer or numeric `list`), same length as `a`.
+## @returns Non-negative finite Euclidean distance as `float`.
+## @raises ValueError: If `a` and `b` have different lengths or invalid element/container types.
+## @see cosine_sim, l2_norm, normalize_f32
+## @example Computing standard Euclidean distance
+## ```kirana
+## from kiranavec.vectors import l2_distance
+##
+## d = l2_distance([0.0, 0.0], [3.0, 4.0])
+## # d == 5.0
+## ```
+## @example Comparing identical and empty vectors
+## ```kirana
+## from kiranavec.vectors import l2_distance
+##
+## d_same = l2_distance([1.5, -2.5], [1.5, -2.5])  # 0.0
+## d_empty = l2_distance([], [])                   # 0.0
+## ```
+## @example Re-ranking VectorIndex cosine hits by raw Euclidean distance
+## ```kirana
+## from kiranavec.vectors import l2_distance
+##
+## raw_vecs = {"a": [1.0, 0.0], "b": [10.0, 0.0]}
+## query = [1.2, 0.1]
+## # Both share high cosine similarity, but raw L2 separates scale:
+## da = l2_distance(query, raw_vecs["a"])
+## db = l2_distance(query, raw_vecs["b"])
+## ```
 def l2_distance(a, b) -> float:
     ba = _to_f32_buf(a)
     bb = _to_f32_buf(b)
@@ -126,11 +270,61 @@ def l2_distance(a, b) -> float:
         return 0.0
     return dist
 
-## In-memory flat vector index storing unit-normalized `f32` embeddings for top-K cosine similarity search.
+## In-memory flat vector index storing unit-normalized `f32` embeddings for exact top-K cosine search.
+##
+## Every vector inserted with `.add(item_id, vec)` is validated against `self.dim` and L2-normalized
+## once into a contiguous `f32` buffer (`4 * dim` bytes per vector). At query time, `.search()`
+## normalizes `query_vec` once, evaluates exact cosine similarity via `dot(q, vec[i])` across all
+## stored vectors, filters by `min_score`, and selects the top `top_k` matches using an in-place
+## partial selection sort (`O(N * D + N * K)`).
+##
+## Memory footprint is predictable (`~4 * dim` bytes per vector plus ID reference; ~20 MB for
+## 10,000 × 512-dim embeddings) with 100% exact recall and zero external native dependencies.
+##
+## @note The index is append-only; rebuild from a persistent store (such as KiranaDB) to remove items.
+## @see create_vector_index, normalize_f32, cosine_sim
+## @example Indexing embeddings and running a top-K cosine search
+## ```kirana
+## from kiranavec.vectors import VectorIndex
+##
+## idx = VectorIndex(4)
+## idx.add("doc_a", [1.0, 0.1, 0.0, 0.0]).add("doc_b", [0.0, 0.0, 1.0, 0.1])
+## hits = idx.search([0.95, 0.15, 0.0, 0.0], top_k=1, min_score=0.5)
+## # hits[0]["id"] == "doc_a"
+## ```
+## @example Checking count and querying an empty index safely
+## ```kirana
+## from kiranavec.vectors import VectorIndex
+##
+## idx = VectorIndex(3)
+## empty_hits = idx.search([1.0, 0.0, 0.0], top_k=5)
+## # idx.count() == 0, empty_hits == []
+## ```
 class VectorIndex:
     ## Initializes an empty `VectorIndex` for embeddings of fixed positive dimension `dim`.
-    ## @param dim: Expected vector dimensionality (must be `> 0`, e.g., `512`).
-    ## @raises ValueError: If `dim` is not a positive integer.
+    ##
+    ## Sets `self.dim = dim` and allocates empty parallel lists `self.ids` and `self.vecs`.
+    ## Every subsequent `.add()` and `.search()` call enforces `length(vec) == self.dim`.
+    ##
+    ## @param dim: Expected vector dimensionality (must be an `int` strictly greater than `0`).
+    ## @raises ValueError: If `dim` is not an integer or `dim <= 0`.
+    ## @see create_vector_index
+    ## @example Creating a 512-dimensional index for CLIP ViT-B/32 embeddings
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(512)
+    ## print(idx.dim, idx.count())
+    ## ```
+    ## @example Handling an invalid dimension at initialization
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## try:
+    ##     VectorIndex(0)
+    ## except err:
+    ##     print(err)
+    ## ```
     def __init__(dim: int):
         if type(dim) != "int" or dim <= 0:
             raise "ValueError: VectorIndex dim must be a positive integer, got " + str(dim)
@@ -138,16 +332,74 @@ class VectorIndex:
         self.ids = []
         self.vecs = []
 
-    ## Returns the number of vectors currently stored in the index.
-    ## @returns Indexed vector count as `int`.
+    ## Returns the number of vectors currently stored in the index in `O(1)` time.
+    ##
+    ## @returns Indexed vector count as a non-negative `int`.
+    ## @see VectorIndex.add
+    ## @example Tracking index size during ingestion
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(2)
+    ## assert idx.count() == 0
+    ## idx.add("k1", [1.0, 0.0])
+    ## assert idx.count() == 1
+    ## ```
+    ## @example Checking whether hydration loaded any records
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(4)
+    ## if idx.count() == 0:
+    ##     print("Index is empty; skipping search")
+    ## ```
     def count() -> int:
         return self.ids.length()
 
     ## Validates dimension, L2-normalizes `vec`, and appends it to the index under `item_id`.
-    ## @param item_id: Identifier associated with the vector.
+    ##
+    ## Accepts either a contiguous `f32` buffer (zero-copy validation path) or a numeric `list`
+    ## whose length equals `self.dim`. Stores a freshly normalized `f32` copy via `normalize_f32`
+    ## without mutating the caller's input. Runs in `O(dim)` time.
+    ##
+    ## Edge cases:
+    ## - Duplicate `item_id` values are permitted and appended as separate entries.
+    ## - Zero-norm or non-finite vectors are stored as zero-filled `f32` buffers (producing `0.0`
+    ##   dot products during `.search()`).
+    ##
+    ## @param item_id: Identifier associated with the stored vector.
     ## @param vec: Input `f32` buffer or numeric `list` of length `self.dim`.
-    ## @returns This `VectorIndex` instance for method chaining.
-    ## @raises ValueError: If `vec` length does not match `self.dim`.
+    ## @returns This `VectorIndex` instance (`self`) for method chaining.
+    ## @raises ValueError: If `vec` is not a buffer/numeric list or `length(vec) != self.dim`.
+    ## @see normalize_f32, VectorIndex.search
+    ## @example Chaining multiple insertions with buffers and lists
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(3)
+    ## idx.add("p1", [1.0, 0.0, 0.0]).add("p2", [0.8, 0.6, 0.0])
+    ## print(idx.count())
+    ## ```
+    ## @example Inserting pre-allocated f32 buffers directly
+    ## ```kirana
+    ## from kirana.buffers import alloc, set as buf_set
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## buf = alloc("f32", 2)
+    ## buf_set(buf, 0, 3.0)
+    ## buf_set(buf, 1, 4.0)
+    ## idx = VectorIndex(2).add("buf_item", buf)
+    ## ```
+    ## @example Catching a dimension mismatch on insert
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(4)
+    ## try:
+    ##     idx.add("short", [1.0, 2.0])
+    ## except err:
+    ##     print(err)
+    ## ```
     def add(item_id: str, vec):
         b = _to_f32_buf(vec)
         n = buf_len(b)
@@ -157,13 +409,58 @@ class VectorIndex:
         self.vecs.append(normalize_f32(b))
         return self
 
-    ## Finds up to `top_k` indexed items with the highest cosine similarity to `query_vec` above `min_score`.
-    ## Returns `[]` for zero-norm or non-finite queries, and uses partial selection sort (`O(N*K)`).
+    ## Finds up to `top_k` indexed items with highest cosine similarity to `query_vec` above `min_score`.
+    ##
+    ## Validates `top_k > 0` and `length(query_vec) == self.dim`, normalizes `query_vec` once,
+    ## computes exact dot products against all stored unit vectors, clamps each finite score into
+    ## `[-1.0, 1.0]`, keeps entries with `score >= min_score`, and selects the top `min(top_k, M)`
+    ## items in-place via partial selection sort in `O(N * D + M * K)` time.
+    ##
+    ## Degenerate-query behavior:
+    ## - Returns `[]` immediately when the index is empty (`self.count() == 0`).
+    ## - Returns `[]` when `query_vec` has `l2_norm <= 1e-7` or contains `NaN`/`Inf`.
+    ## - Returns fewer than `top_k` entries if fewer than `top_k` items satisfy `score >= min_score`.
+    ##
     ## @param query_vec: Query `f32` buffer or numeric `list` of length `self.dim`.
-    ## @param top_k: Maximum number of matches to return (must be `> 0`, default `10`).
+    ## @param top_k: Maximum number of matches to return (must be an `int > 0`, default `10`).
     ## @param min_score: Minimum inclusive cosine similarity threshold (default `-1.0`).
     ## @returns List of match dicts sorted by descending `"score"`, each containing `"id"` and `"score"`.
-    ## @raises ValueError: If `top_k <= 0` or `query_vec` dimension does not match `self.dim`.
+    ## @raises ValueError: If `top_k` is not a positive `int`, or `query_vec` has wrong type/dimension.
+    ## @note Returned `"score"` values are guaranteed finite floats in `[-1.0, 1.0]`.
+    ## @see VectorIndex.add, cosine_sim
+    ## @example Running a thresholded top-K semantic search
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(4)
+    ## idx.add("bride_1", [1.0, 0.1, 0.0, 0.0])
+    ## idx.add("bride_2", [0.98, 0.2, 0.0, 0.0])
+    ## idx.add("cake_1", [0.0, 0.0, 1.0, 0.1])
+    ##
+    ## hits = idx.search([1.0, 0.0, 0.0, 0.0], top_k=2, min_score=0.5)
+    ## for h in hits:
+    ##     print(h["id"], h["score"])
+    ## ```
+    ## @example Degenerate zero-norm and NaN queries return an empty list
+    ## ```kirana
+    ## from kirana.math import sqrt
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(2).add("a", [1.0, 0.0])
+    ## r_zero = idx.search([0.0, 0.0], top_k=5)
+    ## r_nan = idx.search([sqrt(-1.0), 0.0], top_k=5)
+    ## # r_zero == [] and r_nan == []
+    ## ```
+    ## @example Handling invalid top_k or query dimension errors
+    ## ```kirana
+    ## from kiranavec.vectors import VectorIndex
+    ##
+    ## idx = VectorIndex(3).add("a", [1.0, 0.0, 0.0])
+    ## try:
+    ##     idx.search([1.0, 0.0, 0.0], top_k=0)
+    ## except err:
+    ##     print(err)
+    ## ```
     def search(query_vec, top_k: int = 10, min_score: float = -1.0) -> list:
         if type(top_k) != "int" or top_k <= 0:
             raise "ValueError: top_k must be a positive integer, got " + str(top_k)
